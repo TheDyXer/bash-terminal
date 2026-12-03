@@ -1,4 +1,4 @@
-// The guest side of the page, on the real image: node --test tests/shell.test.mjs (needs out/debian.erofs: npm run get-image)
+// The guest side of the page, on the real image: node --test tests/shell.test.mjs (needs out/debian.erofs: npm run images debian; IMAGE=out/alpine.erofs for another image)
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -24,7 +24,7 @@ const until = async (what, ms = 20000) => {
 };
 
 before(async () => {
-  vm = await createKernel({ distro: fileURLToPath(new URL("../out/debian.erofs", import.meta.url)), memoryMiB: 512 });
+  vm = await createKernel({ distro: process.env.IMAGE || fileURLToPath(new URL("../out/debian.erofs", import.meta.url)), memoryMiB: 512 });
   shell = new Shell(vm);
 });
 after(async () => {

@@ -14,7 +14,7 @@ Live: https://bash.colombus.fun/ · Source: https://github.com/TheDyXer/bash-ter
 
 ```
 npm install --ignore-scripts
-npm run get-image        # out/debian.erofs: unkernel's Debian image for the installed version (74 MB, once)
+npm run images debian    # out/debian.erofs, built by image/build.mjs in an unkernel guest (on Windows: needs WSL with Ubuntu)
 npm run build            # dist/site
 npm test                 # Node: the guest side and every example on the real image, and the relay's limits
 npm run test:browser     # headless Chrome on the built site; BASH_URL=https://bash.colombus.fun/ for the live one

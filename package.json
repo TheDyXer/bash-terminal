@@ -4,9 +4,9 @@
   "type": "module",
   "description": "bash.colombus.fun: real bash on Debian in the browser (unkernel), with an editor and a terminal",
   "scripts": {
-    "get-image": "node tools/get-image.mjs",
     "build": "node build.mjs",
-    "test": "node --test tests/shell.test.mjs tests/proxy.test.mjs tests/project.test.mjs",
+    "images": "node image/build.mjs",
+    "test": "node --test tests/shell.test.mjs tests/proxy.test.mjs tests/project.test.mjs tests/image.test.mjs",
     "test:browser": "node tests/browser.mjs"
   },
   "dependencies": {
