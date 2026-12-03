@@ -67,9 +67,22 @@ function stored(done) {
 function keep(path, text) { files.set(path, text); return stored(store.put(path, text)); }
 function drop(path) { files.delete(path); return stored(store.del(path)); }
 
+// Only one tab keeps the project: two would each write their own Linux's folder into the same store. The first tab
+// holds the lock as long as it lives; another starts from the stored project and keeps its changes in memory only.
+// No Web Locks (an old browser): every tab keeps, as before.
+const firstTab = () => new Promise((ok) => {
+  if (!navigator.locks) return ok(true);
+  navigator.locks.request("bash-project", { ifAvailable: true }, (lock) => { ok(!!lock); return lock && new Promise(() => {}); }).catch(() => ok(true));
+});
 async function loadProject() {
   store = await openStore();
   files = await store.all();
+  if (!(await firstTab())) {
+    store = await openStore({ open() { throw new Error("another tab keeps the project"); } });      // memory only
+    for (const [p, t] of files) store.put(p, t);
+    warned = true;
+    notice("This project is open in another tab. What you change here is not kept.");
+  }
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(STATE)); } catch { /* nothing kept, or storage is switched off */ }
   if (!files.size) {

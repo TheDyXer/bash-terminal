@@ -90,7 +90,7 @@ const SCENARIOS = {
       await setCode(page, (await page.run(`document.getElementById("src").value`)).replace("while [ $count -gt 0 ]\n", "while [ $count -gt 0 ]; do\n"));
       await page.wait(`!document.querySelector(".ln.error") && document.getElementById("state").textContent.startsWith("Ready")`, 15000);
       // the example's two files are both there, and everything of the project before is gone, names the page does not handle too
-      await type(page, "touch .env 'a b.txt'\r");
+      await type(page, "touch .env 'a b.txt'; echo touched-$((6 * 7))\r"); await shows(page, "touched-42");
       await example(page, "lib");
       await sleep(900);
       await type(page, "clear; ls -A ~/project\r");
@@ -232,6 +232,27 @@ const SCENARIOS = {
       await type(page, `echo "[r:$(cat notes.txt)|$(cat lib/a.sh)]"\r`); await shows(page, "[r:changed|lib-two]");
       clean(page);
     } finally { await page.close(); s.close(); }
+  },
+  // two tabs of the site in one browser: only the first keeps the project, the second's changes stay in that tab
+  async twotabs() {
+    const s = await site(), first = await ready(s.url);
+    let second = null;
+    try {
+      await type(first, "echo mine > first.txt\r");
+      await first.wait(`T.tree().some((e) => e.path === "first.txt")`, 8000);
+      second = await first.tab(s.url);      // the same Chrome, so the same storage
+      await second.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      assert(await second.run(`!document.getElementById("notice").hidden && document.getElementById("notice-text").textContent === "This project is open in another tab. What you change here is not kept."`), "the second tab does not say that it keeps nothing");
+      assert(await second.run(`T.tree().some((e) => e.path === "first.txt")`), "the second tab did not start from the stored project");
+      await example(second, "lib");
+      await second.wait(`T.tree().some((e) => e.path === "main.sh")`, 8000);
+      await first.run("location.reload()");
+      await first.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      await first.wait(`T.tree().some((e) => e.path === "first.txt")`, 8000);
+      assert(!(await first.run(`T.tree().some((e) => e.path === "main.sh")`)), "the second tab's example reached the first tab's project");
+      assert(await first.run(`document.getElementById("notice").hidden`), "the first tab says it keeps nothing");
+      clean(first);
+    } finally { await second?.close(); await first.close(); s.close(); }
   },
   // a visitor of version 1 comes back
   async migrate() {
