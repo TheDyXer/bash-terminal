@@ -3,7 +3,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { createKernel } from "unkernel";
-import { Shell, parseSyntax, NAME, PROJECT } from "../src/shell.js";
+import { Shell, parseSyntax, PROJECT } from "../src/shell.js";
 import { EXAMPLES } from "../src/examples.js";
 
 test("parseSyntax: bash's messages, one per line, without the echoed code", () => {
@@ -15,18 +15,12 @@ test("parseSyntax: bash's messages, one per line, without the echoed code", () =
   assert.deepEqual(parseSyntax("b.sh: line 1: nope\nbash: warning: x\n", "a.sh"), []);
 });
 
-test("NAME: nothing that could be an option or a path", () => {
-  for (const ok of ["script.sh", "lib_2.sh", "data.txt", "Makefile"]) assert.ok(NAME.test(ok), ok);
-  for (const bad of ["-n", "../x.sh", "a b.sh", ".bashrc", "a/b.sh", "", "x;y.sh", "$(id).sh"]) assert.ok(!NAME.test(bad), bad);
-});
-
 let vm, shell, pty, seen = "";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (what, ms = 20000) => {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (what()) return;
   throw new Error("timed out; the terminal showed:\n" + seen.slice(-800));
 };
-const cat = async (name) => (await vm.exec("cat", [`${PROJECT}/${name}`])).stdout;
 
 before(async () => {
   vm = await createKernel({ distro: fileURLToPath(new URL("../out/debian.erofs", import.meta.url)), memoryMiB: 512 });
@@ -38,20 +32,51 @@ after(async () => {
   setTimeout(() => process.exit(0), 200).unref();      // the kernel's worker threads keep Node alive otherwise
 });
 
-test("sync writes what changed and removes what is gone, and leaves the terminal's own files", async () => {
-  const tricky = "#!/bin/bash\necho \"it's $1\" \\\n  'two'\n# no newline at the end";
-  await shell.sync([{ name: "a.sh", text: tricky }, { name: "b.txt", text: "ő\n" }]);
-  assert.equal(await cat("a.sh"), tricky);
-  assert.equal(await cat("b.txt"), "ő\n");
-  await vm.exec("sh", ["-c", `echo mine > ${PROJECT}/made-in-terminal.txt`]);
-  await shell.sync([{ name: "a.sh", text: "echo changed\n" }]);
-  assert.equal(await cat("a.sh"), "echo changed\n");
-  assert.equal((await vm.exec("ls", [PROJECT])).stdout, "a.sh\nmade-in-terminal.txt\n");
-  await assert.rejects(shell.sync([{ name: "../evil.sh", text: "x" }]), /not a file name/);
+test("write, list, read: folders are made, sizes and times come from the Linux", async () => {
+  const w = await shell.write("lib/colors.sh", "RED=1\n");
+  assert.equal(w.size, 6);
+  const { now, entries } = await shell.list();
+  assert.ok(Math.abs(now - w.mtime) < 5);
+  assert.equal(entries.find((e) => e.path === "lib").dir, true);
+  assert.deepEqual(entries.find((e) => e.path === "lib/colors.sh"), { path: "lib/colors.sh", dir: false, size: 6, mtime: w.mtime });
+  assert.equal(new TextDecoder().decode(await shell.read("lib/colors.sh")), "RED=1\n");
+});
+
+test("list survives names the page does not handle, and never runs them as options", async () => {
+  await vm.exec("sh", ["-c", `cd "$0" && touch -- '-n' 'a b.txt' '.env' "$(printf 'x\\ny')" && echo hi > made.txt`, PROJECT]);
+  const paths = (await shell.list()).entries.map((e) => e.path);
+  for (const p of ["-n", "a b.txt", ".env", "made.txt"]) assert.ok(paths.includes(p), p);
+  assert.ok(paths.every((p) => !p.includes("\n")));
+  assert.ok(!paths.includes("x"));
+  for (const bad of ["-n", "a b.txt", ".env", "../x"]) await assert.rejects(shell.read(bad), /not a file name/);
+  await vm.exec("sh", ["-c", `cd "$0" && rm -f -- '-n' 'a b.txt' '.env' x*`, PROJECT]);
+});
+
+test("read gives bytes, so a file that is not text is seen as such", async () => {
+  await vm.exec("sh", ["-c", `printf 'a\\000b' > "$0/bin.dat"`, PROJECT]);
+  assert.deepEqual([...await shell.read("bin.dat")], [0x61, 0, 0x62]);
+});
+
+test("rename, mkdir, remove", async () => {
+  await shell.mkdir("notes");
+  await shell.write("old.txt", "1\n");
+  await shell.rename("old.txt", "notes/new.txt");
+  await assert.rejects(shell.rename("made.txt", "notes/new.txt"));
+  await shell.remove("notes");
+  const paths = (await shell.list()).entries.map((e) => e.path);
+  assert.ok(!paths.includes("notes") && !paths.includes("old.txt") && paths.includes("made.txt"));
+});
+
+test("restore: a fresh folder gets folders and files", async () => {
+  await vm.exec("sh", ["-c", 'rm -rf "$0" && mkdir -p "$0"', PROJECT]);
+  await shell.restore([{ path: "empty", text: null }, { path: "lib/a.sh", text: "echo a\n" }, { path: "b.txt", text: "ő\n" }]);
+  assert.deepEqual((await shell.list()).entries.map((e) => e.path).sort(), ["b.txt", "empty", "lib", "lib/a.sh"]);
+  assert.equal(new TextDecoder().decode(await shell.read("b.txt")), "ő\n");
 });
 
 test("check: bash names the line of a syntax error, and nothing in good code", async () => {
-  await shell.sync([{ name: "bad.sh", text: "if true; then\n  echo hi\ndone\n" }, { name: "good.sh", text: "for i in 1 2; do echo $i; done\n" }]);
+  await shell.write("bad.sh", "if true; then\n  echo hi\ndone\n");
+  await shell.write("good.sh", "for i in 1 2; do echo $i; done\n");
   assert.deepEqual(await shell.check("good.sh"), []);
   const d = await shell.check("bad.sh");
   assert.equal(d[0].line, 3);
@@ -69,10 +94,10 @@ const EXPECT = {
 };
 test("the examples: each prints what it says it does", async () => {
   for (const x of EXAMPLES) {
-    await shell.sync(x.files);
+    await shell.restore(x.files.map((f) => ({ path: f.name, text: f.text })));
     if (x.id === "bug") {      // bash names the first bug before running; with that fixed, the other two show at run time
       assert.equal((await shell.check("bugs.sh"))[0].line, 9);
-      await shell.sync([{ name: "bugs.sh", text: x.files[0].text.replace("while [ $count -gt 0 ]\n", "while [ $count -gt 0 ]; do\n") }]);
+      await shell.write("bugs.sh", x.files[0].text.replace("while [ $count -gt 0 ]\n", "while [ $count -gt 0 ]; do\n"));
       assert.deepEqual(await shell.check("bugs.sh"), []);
       const r = await vm.exec("bash", ["bugs.sh"], { cwd: PROJECT });
       assert.match(r.stderr, /ambiguous redirect/);
@@ -96,7 +121,7 @@ test("the terminal is a login bash in ~/project, and Run types the command into 
   pty.output.pipeTo(new WritableStream({ write: (b) => { seen += dec.decode(b, { stream: true }); } })).catch(() => {});
   await pty.write("echo at=$PWD shell=$0\n");
   await until(() => seen.includes(`at=${PROJECT} shell=-bash`));
-  await shell.sync([{ name: "hello.sh", text: 'read -p "Name: " n\necho "Hello, $n ($#)"\n' }]);
+  await shell.write("hello.sh", 'read -p "Name: " n\necho "Hello, $n ($#)"\n');
   assert.deepEqual(await shell.run("hello.sh"), { busy: false });
   await until(() => seen.includes("Name: "));
   // the script now has the terminal: a second Run must not type into its input
@@ -114,7 +139,7 @@ test("Run clears a half-typed line, and goes back to ~/project when the shell is
   await pty.write("echo half-typed");
   await sleep(200);
   seen = "";
-  await shell.sync([{ name: "where.sh", text: "echo in=$PWD\n" }]);
+  await shell.write("where.sh", "echo in=$PWD\n");
   assert.deepEqual(await shell.run("where.sh"), { busy: false });
   await until(() => seen.includes(`in=${PROJECT}`));
   assert.ok(seen.includes("cd ~/project && bash where.sh"), "from elsewhere the command goes back first:\n" + seen);

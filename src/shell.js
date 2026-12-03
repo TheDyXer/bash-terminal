@@ -1,9 +1,21 @@
-// What the page asks of the Linux guest: the project's files, bash's own syntax check, the terminal's shell, Run.
+// What the page asks of the Linux guest: the folder ~/project, bash's own syntax check, the terminal's shell, Run.
 // It touches nothing of the page, so the same file runs under Node in the tests (tests/shell.test.mjs).
+import { okPath } from "./project.js";
+
 export const PROJECT = "/home/user/project";
-/** A file name is always a process argument, never part of a command's text. No "/" and no leading "-" or ".". */
-export const NAME = /^[A-Za-z0-9_][\w.-]{0,63}$/;
 export const isScript = (name) => /\.(sh|bash)$/i.test(name);
+
+/** A file name is always a process argument, never part of a command's text, and it passes okPath first:
+ *  no leading "-" or ".", no way out of the folder. */
+function ok(path) {
+  if (typeof path !== "string" || !okPath(path)) throw new Error(`not a file name: ${path}`);
+  return path;
+}
+const parent = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".");
+
+/** One line of list's stat: "directory|4096|1733220000|./lib", "regular file|6|1733220000|./lib/a.sh".
+ *  "regular…" also covers "regular empty file". The name is the last field, so a "|" in it does no harm. */
+const LINE = /^(directory|regular[^|]*)\|(\d+)\|(\d+)\|\.\/(.+)$/;
 
 /** What `bash -n NAME` printed -> [{ line, msg }], one per line, the first message of each.
  *  "a.sh: line 3: syntax error near unexpected token `fi'" is followed by "a.sh: line 3: `fi'", the code itself. */
@@ -21,8 +33,7 @@ export function parseSyntax(stderr, name) {
 
 export class Shell {
   #vm;
-  #written = new Map();            // name -> the text last written into the guest
-  #queue = Promise.resolve();      // writes go one after the other: two syncs never cross
+  #queue = Promise.resolve();      // writes go one after the other: two never cross
   #pty = null;
 
   /** vm: unkernel's kernel handle (exec, spawn). */
@@ -34,28 +45,77 @@ export class Shell {
     return r.stdout;
   }
 
-  /** Makes ~/project hold exactly these files' texts: writes what changed, removes what the editor no longer has.
-   *  Files made in the terminal are left alone. */
-  sync(files) {
-    const list = files.map((f) => ({ name: f.name, text: f.text }));      // as they are now, not as they are when the queue gets here
-    const go = async () => {
-      for (const f of list) if (!NAME.test(f.name)) throw new Error(`not a file name: ${f.name}`);
-      const gone = [...this.#written.keys()].filter((n) => !list.some((f) => f.name === n));
-      if (gone.length) { await this.#sh('cd "$0" && rm -f -- "$@"', [PROJECT, ...gone]); for (const n of gone) this.#written.delete(n); }
-      for (const f of list) {
-        if (this.#written.get(f.name) === f.text) continue;
-        await this.#sh('mkdir -p "$0" && cat > "$0/$1"', [PROJECT, f.name], f.text);
-        this.#written.set(f.name, f.text);
-      }
-    };
-    return (this.#queue = this.#queue.then(go, go));
+  /** Runs go after every write asked for before it, also after one that failed. */
+  #queued(go) { return (this.#queue = this.#queue.then(go, go)); }
+
+  /** Everything under ~/project, names as they are. -> { now, entries: [{ path, dir, size, mtime }] }
+   *  (now and mtime: the Linux's clock, in seconds). Only options GNU and busybox both have.
+   *  A path with a newline in it is left out by find ($1 is a newline), so no line can pass for another file;
+   *  find's exit is ignored, so a file removed while it looks costs only its own line. */
+  async list() {
+    const out = await this.#sh(`date +%s && cd "$0" || exit 1
+find . -mindepth 1 ! -path "*$1*" \\( -type d -o -type f \\) -exec stat -c '%F|%s|%Y|%n' {} + 2>/dev/null
+exit 0`, [PROJECT, "\n"]);
+    const [now, ...rows] = out.split("\n");
+    const entries = [];
+    for (const row of rows) {
+      const m = LINE.exec(row);
+      if (m) entries.push({ path: m[4], dir: m[1] === "directory", size: +m[2], mtime: +m[3] });
+    }
+    return { now: +now, entries };
+  }
+
+  /** -> Uint8Array: the file's bytes. The caller has looked at its size. */
+  async read(path) {
+    ok(path);
+    const r = await this.#vm.exec("cat", ["--", path], { cwd: PROJECT, encoding: "buffer" });
+    if (r.exitCode !== 0) throw new Error(new TextDecoder().decode(r.stderr).trim() || `cat ended with ${r.exitCode}`);
+    return r.stdout;
+  }
+
+  /** Writes the text, making the folders above it. -> { size, mtime } as the Linux has it afterwards */
+  async write(path, text) {
+    ok(path);
+    return this.#queued(async () => {
+      const [size, mtime] = (await this.#sh('mkdir -p -- "$0/$1" && cd "$0" && cat > "$2" && stat -c "%s|%Y" -- "$2"',
+        [PROJECT, parent(path), path], text)).trim().split("|");
+      return { size: +size, mtime: +mtime };
+    });
+  }
+
+  /** A file, or a folder with all that is in it. */
+  async remove(path) {
+    ok(path);
+    return this.#queued(() => this.#sh('cd "$0" && rm -rf -- "$1"', [PROJECT, path]));
+  }
+
+  /** Makes the folders above `to`; throws when `to` exists (mv would put a file into a folder of that name). */
+  async rename(from, to) {
+    ok(from); ok(to);
+    return this.#queued(() => this.#sh(`mkdir -p -- "$0/$1" && cd "$0" || exit 1
+if [ -e "$3" ] || [ -L "$3" ]; then echo "$3 is there already" >&2; exit 1; fi
+mv -- "$2" "$3"`, [PROJECT, parent(to), from, to]));
+  }
+
+  async mkdir(path) {
+    ok(path);
+    return this.#queued(() => this.#sh('mkdir -p -- "$0/$1"', [PROJECT, path]));
+  }
+
+  /** A fresh Linux gets the project: files: [{ path, text }] where text === null means a folder. Folders first. */
+  async restore(files) {
+    const list = files.map((f) => ({ path: ok(f.path), text: f.text }));      // as they are now, not when the queue gets here
+    return this.#queued(async () => {
+      for (const f of list) if (f.text === null) await this.#sh('mkdir -p -- "$0/$1"', [PROJECT, f.path]);
+      for (const f of list) if (f.text !== null) await this.#sh('mkdir -p -- "$0/$1" && cat > "$0/$2"', [PROJECT, parent(f.path), f.path], f.text);
+    });
   }
 
   /** bash -n: what bash itself says is wrong with the file's syntax, without running it. */
-  async check(name) {
-    if (!NAME.test(name)) throw new Error(`not a file name: ${name}`);
-    const r = await this.#vm.exec("bash", ["-n", name], { cwd: PROJECT });
-    return parseSyntax(r.stderr, name);
+  async check(path) {
+    ok(path);
+    const r = await this.#vm.exec("bash", ["-n", path], { cwd: PROJECT });
+    return parseSyntax(r.stderr, path);
   }
 
   /** The terminal's shell: a login bash on a pty of its own, in ~/project. Returns unkernel's Pty. */
@@ -66,8 +126,8 @@ export class Shell {
 
   /** Types the command that runs the script into the terminal, as a person would.
    *  -> { busy: true } when the shell is not at its prompt (a program has the terminal): nothing is typed. */
-  async run(name) {
-    if (!NAME.test(name)) throw new Error(`not a file name: ${name}`);
+  async run(path) {
+    ok(path);
     const pty = this.#pty;
     if (!pty) throw new Error("the terminal is not open");
     // /proc/PID/stat: "pid (comm) state ppid pgrp session tty tpgid ...". The shell has the terminal when its
@@ -75,8 +135,8 @@ export class Shell {
     const [stat, cwd] = (await this.#sh('cat "/proc/$0/stat"; readlink "/proc/$0/cwd"', [String(pty.pid)])).split("\n");
     const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     if (f[2] !== f[5]) return { busy: true };
-    // Ctrl+E Ctrl+U: clear what may be typed at the prompt already
-    await pty.write("\x05\x15" + (cwd === PROJECT ? "" : "cd ~/project && ") + "bash " + name + "\n");
+    // Ctrl+E Ctrl+U: clear what may be typed at the prompt already; okPath leaves nothing the shell would read as code
+    await pty.write("\x05\x15" + (cwd === PROJECT ? "" : "cd ~/project && ") + "bash " + path + "\n");
     return { busy: false };
   }
 }
