@@ -1,6 +1,6 @@
 // What the page asks of the Linux guest: the folder ~/project, bash's own syntax check, the terminal's shell, Run.
 // It touches nothing of the page, so the same file runs under Node in the tests (tests/shell.test.mjs).
-import { okPath } from "./project.js";
+import { okPath, MAX_FILE } from "./project.js";
 
 export const PROJECT = "/home/user/project";
 export const isScript = (name) => /\.(sh|bash)$/i.test(name);
@@ -69,12 +69,18 @@ exit 0`, [PROJECT, "\n"]);
     return { now: +now, entries };
   }
 
-  /** -> Uint8Array: the file's bytes. The caller has looked at its size. */
+  /** -> Uint8Array: the file's bytes. The caller has looked at its size.
+   *  At most MAX_FILE + 1 bytes: one more than is kept tells "it grew past the limit" from exactly 1 MB. */
   async read(path) {
     ok(path);
-    const r = await this.#vm.exec("cat", ["--", path], { cwd: PROJECT, encoding: "buffer" });
-    if (r.exitCode !== 0) throw new Error(new TextDecoder().decode(r.stderr).trim() || `cat ended with ${r.exitCode}`);
+    const r = await this.#vm.exec("head", ["-c", String(MAX_FILE + 1), "--", path], { cwd: PROJECT, encoding: "buffer" });
+    if (r.exitCode !== 0) throw new Error(new TextDecoder().decode(r.stderr).trim() || `head ended with ${r.exitCode}`);
     return r.stdout;
+  }
+
+  /** Empties ~/project whatever the names in it; the folder itself stays. No name is passed, so none is checked. */
+  async clear() {
+    return this.#queued(() => this.#sh('mkdir -p "$0" && cd "$0" && find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +', [PROJECT]));
   }
 
   /** Writes the text, making the folders above it. -> { size, mtime } as the Linux has it afterwards */

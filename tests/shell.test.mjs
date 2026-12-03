@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createKernel } from "unkernel";
 import { Shell, parseSyntax, PROJECT } from "../src/shell.js";
 import { EXAMPLES } from "../src/examples.js";
+import { MAX_FILE } from "../src/project.js";
 
 test("parseSyntax: bash's messages, one per line, without the echoed code", () => {
   const said = "a.sh: line 3: syntax error near unexpected token `fi'\na.sh: line 3: `fi'\n";
@@ -57,6 +58,28 @@ test("list survives names the page does not handle, and never runs them as optio
 test("read gives bytes, so a file that is not text is seen as such", async () => {
   await vm.exec("sh", ["-c", `printf 'a\\000b' > "$0/bin.dat"`, PROJECT]);
   assert.deepEqual([...await shell.read("bin.dat")], [0x61, 0, 0x62]);
+});
+
+test("read stops one byte past what is kept, so a file that grew is seen as too big", async () => {
+  await vm.exec("sh", ["-c", `cd "$0" && head -c 2000000 /dev/zero > big.bin && head -c ${MAX_FILE} /dev/zero > exact.bin`, PROJECT]);
+  try {
+    assert.equal((await shell.read("big.bin")).length, MAX_FILE + 1);
+    assert.equal((await shell.read("exact.bin")).length, MAX_FILE);
+    assert.deepEqual([...await shell.read("bin.dat")], [0x61, 0, 0x62]);
+    await assert.rejects(shell.read("nope.txt"), /No such file/);
+  } finally {
+    await vm.exec("sh", ["-c", 'cd "$0" && rm -f big.bin exact.bin', PROJECT]);
+  }
+});
+
+test("clear empties ~/project whatever the names in it, and leaves the folder", async () => {
+  await vm.exec("sh", ["-c", `cd "$0" && touch -- .env 'a b.txt' -n plain.txt && mkdir -p sub && echo x > sub/in.txt`, PROJECT]);
+  await shell.clear();
+  assert.deepEqual((await shell.list()).entries, []);
+  assert.equal((await vm.exec("ls", ["-A", PROJECT])).stdout, "");
+  await shell.write("after.txt", "1\n");
+  assert.deepEqual((await shell.list()).entries.map((e) => e.path), ["after.txt"]);
+  await shell.remove("after.txt");
 });
 
 test("rename, mkdir, remove", async () => {
