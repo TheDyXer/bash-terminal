@@ -1,0 +1,52 @@
+// The browser's copy of the project folder: IndexedDB when the browser gives it, else a Map that lives as long as the page.
+// Database "bash", version 1, one object store "project": key = path, value = the text, or null for a folder.
+
+const done = (req) => new Promise((ok, fail) => { req.onsuccess = () => ok(req.result); req.onerror = () => fail(req.error); });
+
+/** The project as the browser keeps it. idb: the IndexedDB factory (a parameter, so a test can hand in one that fails).
+ *  -> { lasting, all(), put(path, text), del(path), clear() }
+ *  lasting: false when IndexedDB cannot be used; the store is then a Map that lives as long as the page.
+ *  all(): Promise<Map<path, string | null>>   (null: a folder)      put, del, clear: Promise<void>, never reject:
+ *  a write the browser refuses (storage full) switches to the Map and sets lasting = false. */
+export async function openStore(idb = globalThis.indexedDB) {
+  // The Map always mirrors the database, so a refused write loses nothing: what was put stays in it.
+  const mem = new Map();
+  let db = null;
+  try {
+    const req = idb.open("bash", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("project");
+    db = await done(req);
+    const os = db.transaction("project").objectStore("project");
+    const [keys, values] = await Promise.all([done(os.getAllKeys()), done(os.getAll())]);
+    keys.forEach((k, i) => mem.set(k, values[i]));
+  } catch {
+    try { db?.close(); } catch {}
+    db = null;
+    mem.clear();
+  }
+
+  const store = { lasting: !!db, all: async () => new Map(mem), put, del, clear };
+
+  // the change is already in the Map; a refusal of the database only ends the database's part
+  function write(change) {
+    if (!db) return Promise.resolve();
+    return new Promise((ok) => {
+      try {
+        const tx = db.transaction("project", "readwrite");
+        change(tx.objectStore("project"));
+        tx.oncomplete = () => ok();
+        tx.onerror = tx.onabort = () => { fallBack(); ok(); };
+      } catch { fallBack(); ok(); }
+    });
+  }
+  function fallBack() {
+    if (!db) return;
+    try { db.close(); } catch {}
+    db = null;
+    store.lasting = false;
+  }
+  function put(path, text) { mem.set(path, text); return write((os) => os.put(text, path)); }
+  function del(path) { mem.delete(path); return write((os) => os.delete(path)); }
+  function clear() { mem.clear(); return write((os) => os.clear()); }
+  return store;
+}

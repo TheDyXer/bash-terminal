@@ -71,3 +71,15 @@ test("fromV1: version 1's tabs become the project's files", () => {
   assert.equal(fromV1({ files: [{ name: "ok.sh", text: "" }, { name: "../x", text: "" }], cur: 0 }), null);
   for (const bad of [null, {}, { files: [] }, { files: [{ name: "../x", text: "" }] }, { files: [{ name: "a.sh" }] }, "x"]) assert.equal(fromV1(bad), null);
 });
+
+import { openStore } from "../src/store.js";
+test("openStore: without a usable IndexedDB the project lives in memory, and says so", async () => {
+  for (const idb of [undefined, { open() { throw new Error("denied"); } }]) {
+    const s = await openStore(idb);
+    assert.equal(s.lasting, false);
+    await s.put("a.sh", "echo\n"); await s.put("lib", null); await s.del("nothing");
+    assert.deepEqual([...await s.all()], [["a.sh", "echo\n"], ["lib", null]]);
+    await s.clear();
+    assert.equal((await s.all()).size, 0);
+  }
+});
