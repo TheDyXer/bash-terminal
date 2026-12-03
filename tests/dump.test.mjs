@@ -154,6 +154,9 @@ test("parseDeclare: huge variables are read whole; more than DUMP_MAX is cut", (
   const over = parseDeclare(`declare -- a="1"\ndeclare -- s="${"z".repeat(DUMP_MAX)}"\n`);
   assert.equal(over.cut, true);
   assert.deepEqual([...over.vars.keys()], ["a"]);
+  const edge = parseDeclare('declare -- a="1"\n' + "\n".repeat(DUMP_MAX - 17) + 'declare -- b="2"\n');      // the slice ends on a newline
+  assert.equal(edge.cut, true);
+  assert.deepEqual([...edge.vars.keys()], ["a"]);
 });
 
 test("shown: arrays compare by their elements; no base and no locals", () => {
@@ -175,6 +178,7 @@ test("display: one element, quotes as they are, a huge string costs only what is
   assert.equal(display([["0", "a"]], "-a"), "(1 element)");
   assert.equal(display('say "hi"', "--"), '"say "hi""');
   assert.equal(display("", "--"), '""');
+  assert.equal(display("x"), '"x"');
   assert.equal(display("-5", "--"), '"-5"');
   assert.equal(display("😀".repeat(201), "--"), '"' + "😀".repeat(200) + "… (201 characters)");
   assert.equal(display("\n".repeat(DUMP_MAX), "--"), '"' + "\\n".repeat(200) + `… (${DUMP_MAX} characters)`);

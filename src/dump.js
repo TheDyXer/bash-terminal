@@ -19,10 +19,12 @@ const BAD = new Error("not bash's dump");
  *  [[key, string], …] when flags has a or A, in the printed order.
  *  Quoting: "…" with \" \\ \$ \` ; $'…' with \n \t \r \a \b \f \v \e \E \\ \' \" \? \NNN \xHH \uHHHH \cX, where the
  *  bytes of \NNN and \xHH are decoded as UTF-8 (the C locale prints "ő" as $'\305\221'); a bare word up to the next space.
- *  cut: the text ends inside an entry, or goes on with text bash does not print; the entries before it are kept.
+ *  cut: the text ends inside an entry, goes on with text bash does not print, or is longer than DUMP_MAX; the entries
+ *  before it are kept.
  *  An entry counts only with its newline: without it a bare value or a name may have lost its end. */
 export function parseDeclare(text) {
-  text = text.slice(0, DUMP_MAX);      // DUMP_MAX bytes of UTF-8 never decode to more UTF-16 units than this
+  const longer = text.length > DUMP_MAX;      // DUMP_MAX bytes of UTF-8 never decode to more UTF-16 units than this
+  text = text.slice(0, DUMP_MAX);
   const vars = new Map();
   let i = 0;
   const need = (ok) => { if (!ok) throw BAD; };
@@ -92,7 +94,7 @@ export function parseDeclare(text) {
       i++;
       vars.set(name, { flags, value });
     }
-    return { vars, cut: false };
+    return { vars, cut: longer };      // the slice may end right after an entry and still have dropped the rest
   } catch {
     return { vars, cut: true };
   }
@@ -136,7 +138,7 @@ const LIMIT = 200;
  *  longer than 200 characters cut to 200 + "… (N characters)"; null "(no value)"; an array "(N elements)" or "(empty)".
  *  Bare values are cut the same way: a string of 100,000 digits is a string a script can make. A character is a code
  *  point, so an emoji is never split. */
-export function display(value, flags) {
+export function display(value, flags = "") {
   if (value === null) return "(no value)";
   if (Array.isArray(value)) return !value.length ? "(empty)" : value.length === 1 ? "(1 element)" : `(${value.length} elements)`;
   // 2 * LIMIT units hold at least LIMIT whole code points, so a huge value costs only what is shown
