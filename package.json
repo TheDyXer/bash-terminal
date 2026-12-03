@@ -6,7 +6,7 @@
   "scripts": {
     "get-image": "node tools/get-image.mjs",
     "build": "node build.mjs",
-    "test": "node --test tests/shell.test.mjs tests/proxy.test.mjs tests/project.test.mjs tests/dump.test.mjs",
+    "test": "node --test tests/shell.test.mjs tests/proxy.test.mjs tests/project.test.mjs tests/dump.test.mjs tests/steps.test.mjs",
     "test:browser": "node tests/browser.mjs"
   },
   "dependencies": {
