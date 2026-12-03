@@ -156,6 +156,50 @@ const SCENARIOS = {
       clean(page);
     } finally { await page.close(); s.close(); }
   },
+  // a file made in the terminal shows up, opens, and survives a reload; a big one and a binary one are grey
+  async tree() {
+    const s = await site(), page = await ready(s.url);
+    try {
+      await type(page, "echo hi > made.txt; mkdir lib; echo x > lib/a.sh; head -c 2000000 /dev/urandom > big.bin; printf 'a\\0b' > bin.dat\r");
+      await page.wait(`T.tree().some((e) => e.path === "made.txt")`, 8000);
+      const t = await page.run("JSON.stringify(T.tree())");
+      const of = (p) => JSON.parse(t).find((e) => e.path === p);
+      assert(of("lib").dir && of("lib/a.sh") && !of("made.txt").grey, "the tree does not show the folder as it is: " + t);
+      assert(of("big.bin").grey === "size", "a 2 MB file is not grey");
+      await page.wait(`T.tree().find((e) => e.path === "bin.dat").grey === "binary"`, 8000);
+      await page.run(`document.querySelector('#files [data-path="made.txt"]').click()`);
+      await page.wait(`document.getElementById("src").value === "hi\\n"`);
+      await page.run("location.reload()");
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      await page.wait(`T.tree().some((e) => e.path === "lib/a.sh")`, 8000);
+      await type(page, "cat made.txt lib/a.sh; ls big.bin bin.dat\r");
+      await shows(page, "hi"); await shows(page, "No such file");      // the text files came back, the grey ones did not
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // the terminal changes a file while its tab has typed text: the typed text stays, and the page says so
+  async clash() {
+    const s = await site(), page = await ready(s.url);
+    try {
+      await page.run(`(() => { const ta = document.getElementById("src"); ta.value = "typed\\n"; ta.dispatchEvent(new Event("input")); T.hold(true); })()`);
+      await type(page, "echo terminal > script.sh\r"); await sleep(2500);
+      await page.run("T.hold(false)");
+      await page.wait(`document.getElementById("state").textContent.includes("your text was kept")`, 8000);
+      assert((await page.run(`document.getElementById("src").value`)) === "typed\n", "the typed text was replaced");
+      await type(page, "cat script.sh\r"); await shows(page, "typed");
+    } finally { await page.close(); s.close(); }
+  },
+  // a visitor of version 1 comes back
+  async migrate() {
+    const s = await site(), first = await ready(s.url);
+    try {
+      await first.run(`(async () => { indexedDB.deleteDatabase("bash"); localStorage.clear(); localStorage.setItem("bash.v1", JSON.stringify({ files: [{ name: "old.sh", text: "echo old\\n" }, { name: "names.txt", text: "a\\n" }], cur: 1, bottom: 0 })); location.reload(); })()`);
+      await first.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      await first.wait(`T.tree().some((e) => e.path === "old.sh")`, 8000);
+      assert((await first.run(`document.getElementById("src").value`)) === "a\n", "the tab that was open is not open");
+      assert((await first.run(`localStorage.getItem("bash.v1")`)) === null, "version 1's copy is still there");
+    } finally { await first.close(); s.close(); }
+  },
 };
 
 const want = process.argv.slice(2).filter((a) => a !== "all");

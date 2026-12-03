@@ -23,7 +23,7 @@ mkdirSync(site + "img", { recursive: true });
 // The page's own scripts and styles go into b/<id>/, where <id> is a hash of their content: index.html (never
 // cached) names the folder, everything inside may be kept for good. So a visitor never runs an old script
 // against a new image.
-const PAGE = ["theme.css", "theme.js", "style.css", "app.js", "shell.js", "project.js", "store.js", "examples.js", "vm.js"];
+const PAGE = ["theme.css", "theme.js", "style.css", "app.js", "shell.js", "project.js", "store.js", "tree.js", "examples.js", "vm.js"];
 const xt = root + "node_modules/@xterm/";
 const noMap = (file) => readFileSync(file, "utf8").replace(/\n\/\/# sourceMappingURL=\S+\s*$/, "\n");      // the maps are not shipped
 const VENDOR = { "xterm.js": noMap(xt + "xterm/lib/xterm.mjs"), "xterm-fit.js": noMap(xt + "addon-fit/lib/addon-fit.mjs"), "xterm.css": readFileSync(xt + "xterm/css/xterm.css", "utf8"), "xterm-LICENSE.txt": readFileSync(xt + "xterm/LICENSE", "utf8") };

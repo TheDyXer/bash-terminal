@@ -53,7 +53,8 @@ select.text { width: 15ch; padding-right: 4px; appearance: auto; }
 .notice .text { color: var(--notice-ink); border-color: var(--notice-edge); }
 
 /* ---------- layout: the scripts above, the terminal below ---------- */
-#app { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(90px, 1fr) 7px var(--bottom, 42%); }
+#app { flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: minmax(90px, 1fr) 7px var(--bottom, 42%); }
+.split, .bottom { grid-column: 1 / -1; }
 .editor-pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--sheet); }
 .split { background: var(--rule); cursor: row-resize; touch-action: none; }
 .split:hover, .split:focus-visible { background: var(--blue); outline: 0; }
@@ -61,6 +62,17 @@ select.text { width: 15ch; padding-right: 4px; appearance: auto; }
 .btitle { flex: none; margin: 0; padding: 7px 14px 6px; background: var(--con-bar); color: #fff; font: 600 11.5px/1 var(--ui); }
 .btitle span { margin-left: 10px; color: #9FB0C0; font: 400 11.5px/1 var(--mono); }
 #term { flex: 1; min-height: 0; padding: 6px 0 2px 10px; overflow: hidden; }
+
+/* ---------- the file tree: ~/project, left of the editor ---------- */
+#files { min-width: 0; min-height: 0; padding: 6px 0; overflow: auto; background: var(--paper); border-right: 1px solid var(--rule); font: 12.5px/1.2 var(--mono); }
+#files ul { margin: 0; padding: 0; list-style: none; }
+#files ul ul { padding-left: 14px; }
+#files .row { display: block; width: 100%; padding: 4px 12px; border: 0; background: none; color: var(--ink); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+#files .dir { font-weight: 600; cursor: default; }
+#files .dir::after { content: "/"; color: var(--muted); }
+#files .grey { color: var(--muted); }
+#files button.row:hover, #files [aria-current] { background: var(--sheet); }
+#files .row:focus-visible { outline-offset: -2px; }      /* the panel scrolls, so an outline outside the row would be cut off */
 
 /* ---------- file tabs ---------- */
 .tabbar { display: flex; align-items: flex-end; gap: 10px; padding: 6px 8px 0; background: var(--paper); border-bottom: 1px solid var(--rule); }
@@ -126,7 +138,7 @@ html.phone, .phone body { overflow: hidden; overscroll-behavior: none; }
 .phone #theme-btn { padding: 8px 4px; }
 .phone #help-btn { padding: 9px 6px; }
 .phone .notice { flex: none; padding: 4px 8px; font-size: 12px; }
-.phone #app { grid-template-rows: minmax(60px, 1fr) 15px var(--bottom, 46%); }
+.phone #app { grid-template-columns: minmax(96px, 30%) minmax(0, 1fr); grid-template-rows: minmax(60px, 1fr) 15px var(--bottom, 46%); }
 .phone .split { background: var(--paper); border-block: 1px solid var(--rule); }
 .phone .split::before { content: ""; display: block; width: 44px; height: 4px; margin: 4px auto; border-radius: 2px; background: var(--edge); }
 .phone .tabbar { flex-wrap: nowrap; align-items: center; gap: 6px; padding: 0 6px; }
