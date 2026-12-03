@@ -1,0 +1,22 @@
+# A pull request must not bring files that a coding agent loads by itself: merged, they would steer the owner's agent
+# (and everybody else's). Runs the version of this file on main and never checks out or runs the pull request's code.
+name: agent files
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+permissions:
+  pull-requests: read
+jobs:
+  agent-files:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          FILES: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+        run: |
+          names=$(gh api --paginate "$FILES?per_page=100" --jq '.[].filename')
+          if [ "$(wc -l <<< "$names")" -ge 3000 ]; then echo "::error::too many files to check"; exit 1; fi
+          if grep -iE '(^|/)(CLAUDE\.md|CLAUDE\.local\.md|AGENTS\.md|\.mcp\.json|\.claude)(/|$)|^\.github/' <<< "$names"; then
+            echo "::error::these files are loaded by coding agents or guard against that; only the owner changes them"
+            exit 1
+          fi

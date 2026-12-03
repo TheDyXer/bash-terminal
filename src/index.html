@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>bash: write and run shell scripts on a real Linux in your browser</title>
+<meta name="description" content="Write bash scripts and run them in a real Linux terminal, in the browser. Debian and the real bash run inside this tab: nothing to install.">
+<link rel="canonical" href="https://bash.colombus.fun/">
+<meta property="og:title" content="bash: shell scripts and a Linux terminal in your browser">
+<meta property="og:description" content="The real bash on Debian, running inside a browser tab. An editor for your scripts, a terminal to run them. Nothing to install.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://bash.colombus.fun/">
+<meta name="theme-color" content="#FFFFFF">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="xterm.css">
+<link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
+<link rel="modulepreload" href="app.js">
+</head>
+<body>
+<header class="bar">
+  <div class="brand" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <h1>bash <span>scripts and a Linux terminal</span></h1>
+  <div class="keys" role="toolbar" aria-label="Run">
+    <button class="key go" id="run" title="Save the files into the Linux and run the open script in the terminal"><span>Run</span><kbd>F9</kbd></button>
+    <button class="key stop" id="stop" title="End the program in the terminal (the same as Ctrl+C there)"><span>Stop</span><kbd>Ctrl+C</kbd></button>
+  </div>
+  <p class="state" id="state" role="status" aria-live="polite" data-kind="wait">Linux is starting…</p>
+  <button class="chip" id="engine" data-kind="boot" title="What runs your scripts. Click for details.">Starting…</button>
+  <button class="text" id="theme-btn" aria-label="Dark mode" aria-pressed="false" title="Switch between light and dark"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5Z"/></svg></button>
+  <button class="text" id="help-btn">Help</button>
+</header>
+<div class="notice" id="notice" role="alert" hidden>
+  <p id="notice-text"></p>
+  <button class="text" id="notice-do" hidden>Reload the page</button>
+  <button class="text" id="notice-x" aria-label="Close this message">×</button>
+</div>
+<main id="app">
+  <section class="editor-pane" aria-label="Scripts">
+    <div class="tabbar">
+      <div class="tabs" id="tabs" role="tablist" aria-label="Files"></div>
+      <button class="tab add" id="add" aria-label="New file" title="New file">+</button>
+      <div class="tools">
+        <button class="text" id="new-btn" title="Start an empty project">New</button>
+        <button class="text" id="open-btn" title="Add files from this computer">Open files…</button>
+        <button class="text" id="save-btn" title="Download the file in the open tab">Save file</button>
+        <select class="text" id="examples" aria-label="Load an example" title="Load an example"><option value="">Examples…</option></select>
+        <input type="file" id="open-in" accept=".sh,.bash,.txt,text/*" multiple hidden>
+      </div>
+    </div>
+    <div class="ed" id="ed">
+      <div class="ed-in">
+        <div class="gut" id="gut"><div id="lines"></div></div>
+        <div class="txt">
+          <pre class="hl" id="hl" aria-hidden="true"></pre>
+          <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="Text of the open file"></textarea>
+        </div>
+      </div>
+    </div>
+  </section>
+  <div class="split" id="split" role="separator" aria-orientation="horizontal" aria-label="Height of the terminal" tabindex="0"></div>
+  <section class="bottom" aria-label="Terminal">
+    <h2 class="btitle">Terminal <span>your files are in ~/project</span></h2>
+    <div id="term"></div>
+  </section>
+</main>
+<dialog id="help" aria-labelledby="help-title">
+  <h2 id="help-title">How to use it</h2>
+  <ol>
+    <li><b>Write.</b> The upper half is an editor for your scripts. The + adds a file, a double-click on a tab renames it.</li>
+    <li><b>Run.</b> Press Run (F9). Your files are saved into the Linux, into <code>~/project</code>, and <code>bash script.sh</code> is typed into the terminal for you. What the script asks for, you type in the terminal.</li>
+    <li><b>Use the terminal.</b> It is a real shell: click into it and type. <code>ls</code> shows your files, <code>bash script.sh one two</code> runs a script with arguments, <code>chmod +x script.sh</code> and <code>./script.sh</code> work, the up arrow brings back the last command, Tab completes names. Ctrl+C (or Stop) ends a program.</li>
+    <li><b>Read the red mark.</b> While you type, bash checks the open script (<code>bash -n</code>). A line it cannot read gets a red mark, and its message stands at the top.</li>
+  </ol>
+  <h3>Your files</h3>
+  <p>The files in the tabs are kept in this browser and are written into <code>~/project</code> as you type. A file you make in the terminal lives in the Linux only: it does not show up as a tab, and it is gone when the page is reloaded. Save file downloads the open tab.</p>
+  <h3>What runs here</h3>
+  <p><b>Debian 13</b> with the real <b>bash</b>, on a Linux kernel that runs inside this tab (<a href="https://github.com/pithings/unkernel" rel="noopener">unkernel</a>, WebAssembly). Your scripts run on your own computer, not on a server. You are the user <code>user</code>, and <code>sudo</code> asks for no password. The first visit downloads about 10 MB; after that it starts in a second, also without internet.</p>
+  <h3>Installing programs, and the internet</h3>
+  <p><code>sudo apt update</code>, then <code>sudo apt install nano</code> (or <code>vim</code>, <code>man-db</code>, <code>shellcheck</code>, <code>jq</code>…) installs a program, until the page is reloaded. <code>curl</code> and <code>wget</code> reach web sites (http and https). A browser cannot open such connections itself, so they go through a relay of this site, which has limits: web ports only, a speed limit shared by all visitors, and a limit on new connections. The relay keeps a log of the time, your internet address and the name of the site you connected to, to stop misuse; an https connection's content it cannot read.</p>
+  <h3>Different from a real computer</h3>
+  <p>The processor is emulated, so a long loop runs about ten times slower than on a PC. Everything you install or change outside the tabs is in memory and is gone on reload. <code>ping</code>, <code>ssh</code> and other ports than the web's do not get out.</p>
+  <h3>Visits</h3>
+  <p>The site counts visits and clicks on Run with a self-hosted <a href="https://umami.is" rel="noopener">Umami</a>: no cookies, nothing about what you write.</p>
+  <p class="fine">Its sister site for C: <a href="https://cc.colombus.fun/" rel="noopener">cc.colombus.fun</a>. <a href="/licenses.html">Licenses and source code</a> of the software this page runs.</p>
+  <form method="dialog"><button class="key">Close</button></form>
+</dialog>
+<dialog id="ask" aria-labelledby="ask-text">
+  <p id="ask-text"></p>
+  <form method="dialog">
+    <button class="key stop" id="ask-yes" value="yes"></button>
+    <button class="text" value="">Cancel</button>
+  </form>
+</dialog>
+<noscript><p style="padding:16px">This page runs bash in the browser, so it needs JavaScript.</p></noscript>
+<script defer src="/u/m.js" data-website-id="31fa5387-a81a-42a8-9732-4ee4363035f2" data-domains="bash.colombus.fun"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,70 @@
+// Headless Chrome over the DevTools protocol, with nothing but Node: for the browser tests and the screenshots.
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const CHROME = ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => existsSync(p));
+
+/** Opens `url` in a fresh headless Chrome. Returns { run(js), wait(js, ms), shot(file), size(w, h, mobile), logs, tab(url), close() };
+ *  tab(url) is one more tab of the same Chrome, with a close() of its own. */
+export async function openPage(url, { width = 1366, height = 768 } = {}) {
+  if (!CHROME) throw new Error("no Chrome or Edge found");
+  const profile = mkdtempSync(join(tmpdir(), "bash-chrome-"));
+  const port = 9400 + Math.floor(Math.random() * 400);
+  const proc = spawn(CHROME, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-first-run", `--window-size=${width},${height}`, "about:blank"], { stdio: "ignore" });
+  let target;
+  for (let i = 0; i < 75 && !target; i++) {
+    await sleep(200);
+    try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"); } catch { /* not up yet */ }
+  }
+  if (!target) { proc.kill(); throw new Error("Chrome did not start"); }
+  const page = await connect(target, url);
+  return {
+    ...page,
+    async tab(url) {
+      const t = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" })).json();
+      return { ...await connect(t, url), close: () => fetch(`http://127.0.0.1:${port}/json/close/${t.id}`) };
+    },
+    async close() { page.ws.close(); proc.kill(); await sleep(300); rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); },
+  };
+}
+
+async function connect(target, url) {
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((ok, bad) => { ws.onopen = ok; ws.onerror = bad; });
+  let id = 0;
+  const pending = new Map(), logs = [];
+  ws.onmessage = (m) => {
+    const d = JSON.parse(m.data);
+    if (pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); }
+    else if (d.method === "Runtime.consoleAPICalled") logs.push(`${d.params.type}: ${d.params.args.map((a) => a.value ?? a.description ?? "").join(" ")}`);
+    else if (d.method === "Runtime.exceptionThrown") logs.push("EXCEPTION: " + (d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text));
+    else if (d.method === "Log.entryAdded") logs.push(`${d.params.entry.level}: ${d.params.entry.text} ${d.params.entry.url || ""}`);
+  };
+  const send = (method, params = {}) => new Promise((ok) => { pending.set(++id, ok); ws.send(JSON.stringify({ id, method, params })); });
+  await send("Runtime.enable"); await send("Log.enable"); await send("Page.enable");
+  await send("Page.navigate", { url });
+  const run = async (expression) => {
+    const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    if (r.result.exceptionDetails) throw new Error("page: " + (r.result.exceptionDetails.exception?.description || JSON.stringify(r.result.exceptionDetails).slice(0, 400)));
+    return r.result.result.value;
+  };
+  return {
+    run, logs, send, ws,
+    /** Polls until the expression is truthy, and returns its value. */
+    async wait(expression, ms = 30000) {
+      const end = Date.now() + ms;
+      for (;;) {
+        const v = await run(expression).catch(() => null);
+        if (v) return v;
+        if (Date.now() > end) throw new Error(`timed out after ${ms} ms waiting for: ${expression}`);
+        await sleep(100);
+      }
+    },
+    size: (w, h, mobile = false) => send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: mobile ? 2 : 1, mobile }),
+    async shot(file) { writeFileSync(file, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).result.data, "base64")); return file; },
+  };
+}

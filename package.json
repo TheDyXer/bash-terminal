@@ -1,0 +1,18 @@
+{
+  "name": "bash-terminal",
+  "private": true,
+  "type": "module",
+  "description": "bash.colombus.fun: real bash on Debian in the browser (unkernel), with an editor and a terminal",
+  "scripts": {
+    "get-image": "node tools/get-image.mjs",
+    "build": "node build.mjs",
+    "test": "node --test tests/shell.test.mjs tests/proxy.test.mjs",
+    "test:browser": "node tests/browser.mjs"
+  },
+  "dependencies": {
+    "@mercuryworkshop/wisp-js": "0.5.4",
+    "@xterm/addon-fit": "latest",
+    "@xterm/xterm": "6.0.0",
+    "unkernel": "0.3.0-261202-b033dc7"
+  }
+}

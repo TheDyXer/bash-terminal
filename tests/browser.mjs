@@ -1,0 +1,171 @@
+// The built site in headless Chrome: node tests/browser.mjs [scenario ...]     (all of them without a name)
+//   BASH_URL=https://bash.colombus.fun/ node tests/browser.mjs      the same against the live site (no "norelay", "offline")
+// Build first (node build.mjs). Screenshots go to out/shots/. The "net" scenario needs the internet and says so when it is not there.
+import { mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { serve } from "../tools/serve.mjs";
+import { openPage } from "../tools/chrome.mjs";
+import { createRelay } from "../proxy/server.mjs";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const LIVE = process.env.BASH_URL || "";
+const shots = root + "out/shots/";
+mkdirSync(shots, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const assert = (ok, text) => { if (!ok) throw new Error(text); };
+
+/** A server of the built site on a free port; relay: with the terminal's internet on /wisp/. */
+async function site(relay = true) {
+  if (LIVE) return { url: LIVE, close() {} };
+  const server = await serve(0, { "/": root + "dist/site" });
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  if (relay) server.on("upgrade", createRelay({ origins: [url.slice(0, -1)], log: () => {} }).upgrade);
+  return { url, close() { server.closeAllConnections(); server.close(); } };
+}
+/** The page, with the Linux up and its prompt in the terminal (the image's prompt is "~/project ⇒"). */
+async function ready(url, size) {
+  const page = await openPage(url, size);
+  await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+  return page;
+}
+const type = (page, text) => page.run(`T.term.input(${JSON.stringify(text)})`);
+const shows = (page, text, ms = 30000) => page.wait(`T.screen().includes(${JSON.stringify(text)})`, ms).catch(async () => { throw new Error(`the terminal never showed ${JSON.stringify(text)}; it shows:\n${await page.run("T.screen()")}`); });
+const click = (page, id) => page.run(`document.getElementById(${JSON.stringify(id)}).click()`);
+const state = (page) => page.run(`document.getElementById("state").textContent`);
+const setCode = (page, text) => page.run(`(() => { const ta = document.getElementById("src"); ta.value = ${JSON.stringify(text)}; ta.dispatchEvent(new Event("input")); })()`);
+const example = async (page, id) => { await page.run(`(() => { const s = document.getElementById("examples"); s.value = ${JSON.stringify(id)}; s.dispatchEvent(new Event("change")); })()`); await page.wait(`document.getElementById("ask").open`); await click(page, "ask-yes"); };
+// nothing may go wrong quietly: no exception, nothing the content security policy refused (the analytics script is not served here)
+// On the live site Cloudflare adds two scripts of its own to the page (its beacon and an inline one), and the policy
+// refuses both, on purpose. The local runs, where nothing is added, show that the page itself has no inline script.
+const CLOUDFLARE = /cloudflareinsights\.com|Executing inline script/;
+const clean = (page) => { const bad = page.logs.filter((l) => /EXCEPTION|Content Security Policy|Refused to/i.test(l) && !/\/u\/m\.js/.test(l) && !(LIVE && CLOUDFLARE.test(l))); assert(!bad.length, "the page logged:\n" + bad.join("\n")); };
+
+const SCENARIOS = {
+  // the first visit: the editor shows the example, Run types the command, the script talks in the terminal
+  async run() {
+    const s = await site(), page = await ready(s.url);
+    try {
+      assert(/^Debian 13\.\d+ · bash 5\.\d+\.\d+$/.test(await page.run(`document.getElementById("engine").textContent`)), "the chip does not name Debian and bash");
+      assert((await page.run(`document.getElementById("src").value`)).includes("What is your name?"), "the first example is not in the editor");
+      assert(+(await page.run(`document.getElementById("split").getAttribute("aria-valuenow")`)) > 80, "the bar between editor and terminal does not say where it is (Lighthouse: aria-required-attr)");
+      await click(page, "run");
+      await shows(page, "bash script.sh");
+      await shows(page, "What is your name?");
+      assert(await page.run(`document.activeElement.closest("#term") !== null`), "after Run the keyboard is not in the terminal");
+      // a second Run must not type into the script's question
+      await click(page, "run");
+      await page.wait(`document.getElementById("state").textContent.includes("busy")`);
+      await type(page, "Anna\r");
+      await shows(page, "Hello, Anna!");
+      await shows(page, "Linux on aarch64");
+      assert((await state(page)).startsWith("Ready"), "the busy message stayed after the visitor answered the script: " + await state(page));
+      assert(!(await page.run("T.screen()")).includes("cd ~/project"), "Run went to ~/project although the shell was there");
+      assert(!(await page.run("T.screen()")).includes("bash script.shbash"), "the second Run typed into the running script");
+      // Stop is Ctrl+C
+      await type(page, "sleep 300\r"); await sleep(500);
+      await click(page, "stop");
+      await shows(page, "^C");
+      await page.shot(shots + "desktop-light.png");
+      await click(page, "theme-btn");
+      const dark = await page.run(`[document.documentElement.dataset.theme, T.term.options.theme.background]`);
+      assert(dark[0] === "dark" && dark[1] === "#0B1016", "the dark theme did not reach the terminal: " + dark);
+      await page.shot(shots + "desktop-dark.png");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // what is typed reaches ~/project at once; bash's own check marks the bad line and unmarks it when it is fixed
+  async files() {
+    const s = await site(), page = await ready(s.url);
+    try {
+      await setCode(page, "echo one-$((40 + 2))\n");
+      await sleep(900);
+      await type(page, "cat script.sh; ls\r");
+      await shows(page, "echo one-$((40 + 2))");
+      await click(page, "run");
+      await shows(page, "one-42");
+      await example(page, "bug");
+      await page.wait(`document.querySelector(".ln.error")`, 15000);
+      const mark = await page.run(`[document.querySelector(".ln.error").textContent, document.querySelector(".ln.error").title, document.getElementById("state").textContent]`);
+      assert(mark[0] === "9" && /syntax error near unexpected token .done'/.test(mark[1]) && mark[2].startsWith("bugs.sh, line 9:"), "the mark is not bash's message for line 9: " + mark);
+      await setCode(page, (await page.run(`document.getElementById("src").value`)).replace("while [ $count -gt 0 ]\n", "while [ $count -gt 0 ]; do\n"));
+      await page.wait(`!document.querySelector(".ln.error") && document.getElementById("state").textContent.startsWith("Ready")`, 15000);
+      // the example's two files are both there, and the old project's file is gone
+      await example(page, "lib");
+      await sleep(900);
+      await type(page, "clear; ls ~/project\r");
+      await shows(page, "lib.sh  main.sh");
+      assert(!/bugs\.sh|script\.sh/.test((await page.run("T.screen()")).split("ls ~/project").pop()), "files of the project before are still in ~/project");
+      await click(page, "run");
+      await shows(page, "the sum of 2 and 3 is 5");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // curl in the tab reaches a web site through the relay, and neither this computer nor a home network
+  async net() {
+    if (!(await fetch("https://example.com/", { signal: AbortSignal.timeout(8000) }).then((r) => r.ok, () => false))) return "SKIPPED: no internet here";
+    const s = await site(), page = await ready(s.url);
+    try {
+      await type(page, "curl -sS -m 40 -o /dev/null -w 'code=%{http_code}\\n' https://example.com/\r");
+      await shows(page, "code=200", 60000);
+      await type(page, "curl -sS -m 8 -o /dev/null -w 'home=%{http_code}\\n' http://192.168.1.1/ ; echo end-$?\r");
+      await shows(page, "end-", 30000);
+      assert(!/home=[1-5]\d\d/.test(await page.run("T.screen()")), "an address of a home network answered");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // the relay is not there (switched off, or the visitor is offline): everything but the internet works
+  async norelay() {
+    if (LIVE) return "SKIPPED: the live site has its relay";
+    const s = await site(false), page = await ready(s.url);
+    try {
+      await click(page, "run");
+      await shows(page, "What is your name?");
+      await type(page, "Ben\r");
+      await shows(page, "Hello, Ben!");
+    } finally { await page.close(); s.close(); }
+  },
+  // a second visit without any server: the service worker has kept what the first one used
+  async offline() {
+    if (LIVE) return "SKIPPED: needs a server it can switch off";
+    const s = await site(), page = await ready(s.url);
+    try {
+      assert(await page.run("!!navigator.serviceWorker.controller"), "the service worker did not take over before the Linux was fetched");
+      await click(page, "run"); await shows(page, "What is your name?");
+      await sleep(3000);      // the chunks of the image are stored a moment after they arrive
+      s.close();
+      await page.send("Page.reload");
+      await sleep(500);
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 60000);
+      await click(page, "run"); await shows(page, "What is your name?");
+    } finally { await page.close(); s.close(); }
+  },
+  // a phone: one screen, nothing wider than it, the terminal usable
+  async phone() {
+    const s = await site(), page = await openPage("about:blank", { width: 390, height: 780 });
+    try {
+      await page.size(390, 780, true);
+      await page.send("Page.navigate", { url: s.url });
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      const m = await page.run(`[document.documentElement.classList.contains("phone"), document.documentElement.scrollWidth, innerWidth, document.documentElement.scrollHeight, innerHeight, T.term.cols, T.term.rows, document.getElementById("run").offsetHeight]`);
+      assert(m[0], "the page does not know it is on a phone");
+      assert(m[1] <= m[2] && m[3] <= m[4], `the page is larger than the screen: ${m}`);
+      assert(m[5] >= 36 && m[6] >= 8, `the terminal is too small to use: ${m[5]} x ${m[6]}`);
+      assert(m[7] >= 40, "the Run key is too small for a finger");
+      await click(page, "run"); await shows(page, "What is your name?");
+      await page.shot(shots + "phone.png");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+};
+
+const want = process.argv.slice(2).filter((a) => a !== "all");
+let failed = 0;
+for (const name of want.length ? want : Object.keys(SCENARIOS)) {
+  const t0 = Date.now();
+  try {
+    const note = await SCENARIOS[name]();
+    console.log(`ok   [${name}] ${((Date.now() - t0) / 1000).toFixed(1)} s${note ? "  " + note : ""}`);
+  } catch (e) { failed++; console.log(`FAIL [${name}] ${e.message}`); }
+}
+console.log(failed ? `${failed} scenario(s) failed` : "all scenarios passed");
+process.exit(failed ? 1 : 0);

@@ -1,0 +1,22 @@
+/* The colours of every page, light and dark. theme.js sets data-theme on <html>. */
+:root {
+  color-scheme: light;
+  --paper: #EEF1F4; --sheet: #FFFFFF; --ink: #18222E; --muted: #5B6B7C; --rule: #D3DAE2; --rule-soft: #E6EAEF;
+  --edge: #BAC4CF; --key-top: #FFFFFF; --key-foot: #F5F7F9; --gut: #F6F8FA; --band: #E3E8ED; --band-ink: #344252; --veil: rgba(24, 34, 46, .38);
+  /* one meaning each: red = breakpoint / changed / error, yellow = the line that runs next, green = go, blue = you are here */
+  --red: #D7263D; --yellow: #F5B700; --green: #158A56; --blue: #2458D6; --amber: #8A5A00;
+  --wash-pc: #FFF3B8; --wash-crash: #FDDDE1; --wash-frame: #E1EAFF; --wash-go: #DDF3E8; --wash-on: #FFFBE8; --select: rgba(36, 88, 214, .22);
+  --on-pc: #5C4500; --on-crash: #8E1526; --on-frame: #173B91; --on-go: #0B5A37; --notice-ink: #4A3900; --notice-rule: #E5D48A; --notice-edge: #D8C46A;
+  --c-note: #7F8D9B; --c-str: #0E7448; --c-num: #A12A8B; --value: #1F3F96; --hint: #757575;
+  --con-bg: #0F151C; --con-bar: #17202A; --con-ink: #DCE3EA; --con-rule: #232E3A;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #10171F; --sheet: #17202A; --ink: #DCE3EA; --muted: #93A4B5; --rule: #2C3948; --rule-soft: #222D39;
+  --edge: #46566A; --key-top: #263342; --key-foot: #1E2935; --gut: #131B24; --band: #222D39; --band-ink: #B9C6D3; --veil: rgba(4, 8, 12, .62);
+  --red: #FF6E7C; --yellow: #F5B700; --green: #35B77C; --blue: #83A9FF; --amber: #E9B44C;
+  --wash-pc: #43390F; --wash-crash: #4A202A; --wash-frame: #20345F; --wash-go: #143B2B; --wash-on: #2C2916; --select: rgba(131, 169, 255, .30);
+  --on-pc: #FFDF7E; --on-crash: #FFB3BB; --on-frame: #BCD0FF; --on-go: #8FE3BC; --notice-ink: #FFE9A8; --notice-rule: #5E5120; --notice-edge: #7A6A2C;
+  --c-note: #94A2B1; --c-str: #6FCF9F; --c-num: #E58AD3; --value: #A9C1FF; --hint: #8494A5;
+  --con-bg: #0B1016; --con-bar: #10171F; --con-rule: #1F2935;
+}

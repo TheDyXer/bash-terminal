@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Licenses and source code: bash.colombus.fun</title>
+<meta name="description" content="The software bash.colombus.fun runs in your browser, its licenses, and where the source code is.">
+<meta name="theme-color" content="#FFFFFF">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="theme.css">
+<script src="theme.js"></script>
+<style>
+  body { max-width: 760px; margin: 0 auto; padding: 28px 20px 60px; background: var(--paper); color: var(--ink); font: 15px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
+  h1 { margin: 0 0 6px; font-size: 24px; }
+  h2 { margin: 28px 0 4px; font-size: 17px; }
+  p { margin: 6px 0; }
+  a { color: var(--blue); }
+  code { padding: 0 3px; border-radius: 3px; background: var(--sheet); font: 13.5px "Cascadia Mono", Consolas, Menlo, monospace; }
+</style>
+</head>
+<body>
+<p><a href="/">← bash.colombus.fun</a></p>
+<h1>Licenses and source code</h1>
+<p>Everything this page runs is free software. This is what it is made of, and where each part's source code is.</p>
+
+<h2>unkernel @UNKERNEL@</h2>
+<p>The Linux kernel compiled to WebAssembly, the processor emulator that runs the programs, and the JavaScript that loads them. The kernel is licensed GPL-2.0-only, unkernel's own code MIT. Source: <a href="https://github.com/pithings/unkernel" rel="noopener">github.com/pithings/unkernel</a>, at the commit in the version number. The texts as shipped: <a href="/@UKDIR@LICENSE.txt">LICENSE</a>, <a href="/@UKDIR@LICENSE-MIT.txt">LICENSE-MIT</a>, <a href="/@UKDIR@THIRD-PARTY.md">third-party notices</a>.</p>
+
+<h2>Debian 13 (trixie)</h2>
+<p>The disk image is the Debian image the unkernel project publishes with that release, unchanged: bash, coreutils, apt and about 150 more packages of <a href="https://www.debian.org/" rel="noopener">Debian</a>, each under its own license (mostly GPL, LGPL, BSD and MIT). Every package's license text is inside the image: in the terminal, <code>cat /usr/share/doc/bash/copyright</code> shows the one of bash, and <code>ls /usr/share/doc</code> lists them all. The source of each package: <code>apt source NAME</code> on a Debian system, or <a href="https://sources.debian.org/" rel="noopener">sources.debian.org</a>; the exact versions are those of <a href="https://snapshot.debian.org/" rel="noopener">snapshot.debian.org</a> on the date in <code>/etc/apt/sources.list.d/</code> of the image.</p>
+
+<h2>xterm.js @XTERM@</h2>
+<p>The terminal on the page. MIT license: <a href="/@B@xterm-LICENSE.txt">its text</a>. Source: <a href="https://github.com/xtermjs/xterm.js" rel="noopener">github.com/xtermjs/xterm.js</a>.</p>
+
+<h2>wisp-js @WISP@</h2>
+<p>Runs on the site's server, not in your browser: the relay that carries the terminal's web connections. LGPL-3.0-or-later, used unchanged. Source: <a href="https://github.com/MercuryWorkshop/wisp-js" rel="noopener">github.com/MercuryWorkshop/wisp-js</a>.</p>
+
+<h2>The site itself</h2>
+<p>The page, its editor and the relay's rules are the site's own code, under the MIT license. It is built like its sister site <a href="https://cc.colombus.fun/" rel="noopener">cc.colombus.fun</a>, whose source is on <a href="https://github.com/TheDyXer/cc-compiler" rel="noopener">GitHub</a>.</p>
+<script defer src="/u/m.js" data-website-id="31fa5387-a81a-42a8-9732-4ee4363035f2" data-domains="bash.colombus.fun"></script>
+</body>
+</html>
