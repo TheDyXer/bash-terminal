@@ -4,7 +4,7 @@ import { EXAMPLES } from "./examples.js";
 import { Shell, isScript } from "./shell.js";
 import { kept, compare, isText, fromV1, okPath, MAX_FILE } from "./project.js";
 import { openStore } from "./store.js";
-import { createTree } from "./tree.js";
+import { createTree, NAME_RULE } from "./tree.js";
 import { XTERM, XTERM_FIT } from "./build.js";
 
 const $ = (id) => document.getElementById(id);
@@ -27,10 +27,11 @@ const count = (name) => { try { window.umami?.track(name); } catch { /* a blocke
 // ---------- state ----------
 // files: the browser's copy of ~/project (path -> text, or null for a folder), what the store holds.
 // known: a file as the page last read or wrote it in the Linux ({ size, mtime, seen }); dirty: typed, not yet written there.
-let st = { open: [], cur: "", bottom: 0 };      // kept as bash.v2
+let st = { open: [], cur: "", bottom: 0, closed: [] };      // kept as bash.v2; closed: the folders closed in the tree
 let store = null, files = new Map();
 const known = new Map(), dirty = new Set();
 const odd = new Map();      // path -> "binary" | "size": kept by its listed size, but its bytes said otherwise
+const made = new Set();     // folders made in the page whose mkdir has not run yet: a look in between does not drop them
 let listing = [], grey = new Map();      // what the last look saw: the tree shows it
 let linked = false;      // the Linux has the project (restore is done)
 let folder = "";         // ~/project's id as last listed: another id means it was made again
@@ -39,7 +40,9 @@ let shell = null, pty = null, term = null;      // the Linux side, once it runs
 let marks = new Map();                           // path -> Map(line -> what bash -n said)
 let lines = 1, charW = 8, lastScript = "";
 const text = () => (typeof files.get(st.cur) === "string" ? files.get(st.cur) : "");
-const tree = createTree($("files"), { open: openPath });
+const tree = createTree($("files"), { open: openPath, create: newItem, rename: renamePath, remove: removePath, fold, say: refuse });
+const under = (p, root) => p === root || p.startsWith(root + "/");      // the path is root or inside it
+const moved = (p, from, to) => (under(p, from) ? to + p.slice(from.length) : p);
 
 function saveState() { try { localStorage.setItem(STATE, JSON.stringify(st)); } catch { /* storage full or off: the tabs stay as they are */ } }
 function setState(text, kind) { if ($("state").textContent !== text) $("state").textContent = text; $("state").dataset.kind = kind || "idle"; }
@@ -57,7 +60,7 @@ function ask(text, yes) {
   d.showModal();
   return new Promise((ok) => d.addEventListener("close", () => ok(d.returnValue === "yes"), { once: true }));
 }
-function draw() { tree.render(listing, { current: st.cur, grey }); }
+function draw() { tree.render(listing, { current: st.cur, grey, closed: st.closed }); }
 
 // ---------- the browser's copy ----------
 // the store's writes never fail; when the browser refused one, the files live in memory only, and that is said once
@@ -96,7 +99,8 @@ async function loadProject() {
   }
   const open = Array.isArray(saved?.open) ? [...new Set(saved.open)].filter((p) => typeof files.get(p) === "string") : [];
   if (!open.length) { const first = [...files.keys()].find((p) => typeof files.get(p) === "string"); if (first) open.push(first); }
-  st = { open, cur: open.includes(saved?.cur) ? saved.cur : open[0] || "", bottom: +saved?.bottom || 0 };
+  const closed = Array.isArray(saved?.closed) ? saved.closed.filter((p) => typeof p === "string") : [];
+  st = { open, cur: open.includes(saved?.cur) ? saved.cur : open[0] || "", bottom: +saved?.bottom || 0, closed };
   listing = [...files].map(([path, t]) => ({ path, dir: t === null }));      // until the Linux is up, the tree is the browser's copy
 }
 
@@ -209,15 +213,18 @@ async function look() {
   for (const p of both) { say(clashed(p)); await writeOut(p); }
   // folders are kept too, so an empty one comes back after a reload
   const dirs = new Set(found.entries.filter((e) => e.dir && why.get(e.path) === "").map((e) => e.path));
-  for (const [p, t] of files) if (t === null && !dirs.has(p)) drop(p);
+  for (const [p, t] of files) if (t === null && !dirs.has(p) && !made.has(p)) drop(p);
   for (const p of dirs) if (!files.has(p)) keep(p, null);
-  listing = found.entries;
+  // made in the page and not in the Linux yet (a folder before its mkdir, a file before its first write): still in the tree
+  listing = [...found.entries, ...[...made].filter((p) => !at.has(p)).map((path) => ({ path, dir: true })),
+    ...[...dirty].filter((p) => !at.has(p) && !known.has(p) && typeof files.get(p) === "string").map((path) => ({ path, dir: false }))];
   grey = new Map([...why].filter(([, w]) => w));
   for (const [p, w] of odd) grey.set(p, w);
   draw();
+  looks++;
   if (changed) check();
 }
-let looking = false;
+let looking = false, looks = 0;
 setInterval(() => {
   if (document.hidden || !linked || !pty || looking) return;
   looking = true;
@@ -243,11 +250,11 @@ async function check() {
 function replaceProject(list) {
   return serial(async () => {
     if (shell && linked) await shell.clear();      // all of it, also names the page does not handle (.env, "a b.txt")
-    files = new Map(); known.clear(); dirty.clear(); odd.clear();
+    files = new Map(); known.clear(); dirty.clear(); odd.clear(); made.clear();
     missing = false;
     await stored(store.clear());
     await Promise.all(list.map((f) => keep(f.path, f.text)));
-    st.open = list.map((f) => f.path); st.cur = st.open[0];
+    st.open = list.map((f) => f.path); st.cur = st.open[0]; st.closed = [];
     marks = new Map(); lastScript = ""; problem = ""; note = "";
     listing = list.map((f) => ({ path: f.path, dir: false })); grey = new Map();
     renderTabs(); loadEditor(); saveState(); draw();
@@ -262,7 +269,7 @@ function renderTabs() {
   $("tabs").innerHTML = st.open.map((p, i) =>
     `<div class="tab${p === st.cur ? " on" : ""}" role="tab" aria-selected="${p === st.cur}" tabindex="0" data-i="${i}" title="Double-click to rename">` +
     `<span class="nm">${esc(p)}</span>` +
-    `<button class="tx" data-close="${i}" aria-label="Delete ${esc(p)}" title="Delete this file">×</button></div>`).join("");
+    `<button class="tx" data-close="${i}" aria-label="Close ${esc(p)}" title="Close this tab (the file stays)">×</button></div>`).join("");
   const name = target();
   $("run").title = name ? `Save the files into the Linux and type "bash ${name}" into the terminal` : "No script to run: a script's name ends in .sh";
 }
@@ -270,9 +277,9 @@ function openPath(p) {
   if (grey.get(p)) return say(notKept(p, grey.get(p)));
   if (typeof files.get(p) !== "string") return;
   if (!st.open.includes(p)) st.open.push(p);
-  if (p === st.cur) return renderTabs();
-  st.cur = p;
-  renderTabs(); loadEditor(); saveState(); draw(); check();
+  unfold(p);
+  if (p !== st.cur) { st.cur = p; loadEditor(); check(); }
+  renderTabs(); saveState(); draw();
 }
 /** -> whether a tab was open for the path */
 function closeTab(p) {
@@ -284,27 +291,89 @@ function closeTab(p) {
   renderTabs(); saveState(); draw();
   return true;
 }
-/** A file made in the page (+, Open files): open, and written with the next flush. */
+// a file that is opened shows in the tree: the folders it is in open
+function unfold(p) { st.closed = st.closed.filter((c) => !p.startsWith(c + "/")); }
+function fold(p, shut) { st.closed = st.closed.filter((c) => c !== p); if (shut) st.closed.push(p); saveState(); draw(); }
+// what the tree or a tab refused, or a rename or delete the Linux refused: it stays until the visitor types, or until one works
+let treeNote = "";
+function refuse(text) { say(treeNote = text, "err"); return false; }
+/** A file made in the page (+, New file, Open files): open, and written with the next flush. */
 function create(p, t) {
   files.set(p, t); dirty.add(p);
+  if (!listing.some((e) => e.path === p)) listing = [...listing, { path: p, dir: false }];
   if (!st.open.includes(p)) st.open.push(p);
-  st.cur = p;
+  st.cur = p; unfold(p);
   renderTabs(); loadEditor(); saveState(); draw(); later();
 }
+/** New file / New folder of the tree: scriptN.sh or folderN in dir ("" = the top). -> its path, or "" */
+function newItem(dir, kind) {
+  const at = (n) => (dir ? dir + "/" : "") + (kind === "dir" ? `folder${n}` : `script${n}.sh`);
+  let n = kind === "dir" ? 1 : 2;
+  while (files.has(at(n)) || listing.some((e) => e.path === at(n))) n++;
+  const p = at(n);
+  if (!okPath(p)) { refuse(`Nothing can be made in ${dir} here: use the terminal`); return ""; }
+  if (kind === "file") { create(p, "#!/bin/bash\n\n"); return p; }
+  made.add(p); keep(p, null);
+  listing = [...listing, { path: p, dir: true }];
+  unfold(p); saveState(); draw();
+  serial(async () => {
+    try { if (shell && linked) { await ensureFolder(); await shell.mkdir(p); } }
+    catch (e) {
+      if (files.get(p) === null) drop(p);
+      listing = listing.filter((x) => x.path !== p); draw();
+      refuse(`Could not make the folder ${p}: ${e && e.message || e}`);
+    } finally { made.delete(p); }
+  });
+  return p;
+}
+/** The one rename, from a tab or from the tree: a file, or a folder with all that is in it. -> Promise<whether it was renamed>
+ *  The names are checked in the chain, against the listing of the last look before it. */
+function renamePath(from, to) {
+  return serial(async () => {
+    if (to === from) return false;
+    if (!okPath(to) || [...files.keys()].some((p) => under(p, from) && !okPath(moved(p, from, to)))) return refuse(NAME_RULE);
+    if (files.has(to) || listing.some((e) => e.path === to)) return refuse(`There already is a file called ${to}`);
+    try { await move(from, to); } catch (e) { return refuse(`Could not rename ${from}: ${e && e.message || e}`); }
+    if (note === treeNote) say("");
+    return true;
+  });
+}
+/** In the chain. The Linux first: when it refuses, the page is as it was. */
 async function move(from, to) {
   if (shell && linked) {
     await ensureFolder();
-    if (dirty.has(from)) await writeOut(from);      // a new file is not in the Linux yet
+    for (const p of [...dirty]) if (under(p, from)) await writeOut(p);      // the rename carries the newest text; a new file is not in the Linux yet
     await shell.rename(from, to);
   }
-  const t = files.get(from);
-  drop(from); keep(to, t);
-  if (known.has(from)) { known.set(to, known.get(from)); known.delete(from); }      // mv keeps size and mtime
-  if (dirty.delete(from)) dirty.add(to);
-  st.open = st.open.map((p) => (p === from ? to : p));
-  if (st.cur === from) st.cur = to;
-  marks.delete(from); problem = "";
-  saveState(); draw(); settle(); check();
+  // from here on nothing waits: the store, known, dirty, the tabs and the tree all move in one step
+  for (const [p, t] of [...files]) if (under(p, from)) { drop(p); keep(moved(p, from, to), t); }
+  for (const m of [known, odd]) for (const [p, v] of [...m]) if (under(p, from)) { m.delete(p); m.set(moved(p, from, to), v); }      // mv keeps size and mtime
+  for (const p of [...dirty]) if (under(p, from)) { dirty.delete(p); dirty.add(moved(p, from, to)); }
+  listing = listing.map((e) => ({ ...e, path: moved(e.path, from, to) }));
+  grey = new Map([...grey].map(([p, w]) => [moved(p, from, to), w]));
+  st.open = st.open.map((p) => moved(p, from, to)); st.cur = moved(st.cur, from, to); st.closed = st.closed.map((p) => moved(p, from, to));
+  lastScript = moved(lastScript, from, to);
+  marks = new Map(); problem = "";
+  saveState(); renderTabs(); draw(); settle(); check();
+}
+/** Delete, from the tree: a file, or a folder with all that is in it (grey files too). Asked first. -> Promise<whether it was deleted> */
+async function removePath(p) {
+  const isDir = files.get(p) === null || listing.some((e) => e.path === p && e.dir);
+  if (!(await ask(isDir ? `Delete the folder ${p} and everything in it?` : `Delete ${p}? Its text is gone for good.`, isDir ? "Delete folder" : "Delete file"))) return false;
+  return serial(async () => {
+    try { if (shell && linked) { await ensureFolder(); await shell.remove(p); } } catch (e) { return refuse(`Could not delete ${p}: ${e && e.message || e}`); }
+    // Gone in the Linux; now from the page, in this one step of the chain: no look sees the page still holding what the
+    // folder lacks (that would be put back), and typed text that is not written yet goes with it (no late write brings it back).
+    for (const q of [...files.keys()]) if (under(q, p)) drop(q);
+    for (const set of [known, odd, dirty, made]) for (const q of [...set.keys()]) if (under(q, p)) set.delete(q);
+    for (const q of st.open.filter((q) => under(q, p))) closeTab(q);
+    st.closed = st.closed.filter((q) => !under(q, p));
+    listing = listing.filter((e) => !under(e.path, p));
+    grey = new Map([...grey].filter(([q]) => !under(q, p)));
+    if (note === treeNote) say("");
+    saveState(); draw();
+    return true;
+  });
 }
 function rename(i) {
   const tab = $("tabs").querySelector(`.tab[data-i="${i}"] .nm`), old = st.open[i];
@@ -316,37 +385,23 @@ function rename(i) {
     if (done) return;
     done = true;
     const name = inp.value.trim();
-    if (yes && name && name !== old) {
-      if (!okPath(name)) setState("A file name has letters, digits, dots, - and _ and no spaces: backup.sh, names.txt", "err");
-      else if (files.has(name) || listing.some((e) => e.path === name)) setState(`There already is a file called ${name}`, "err");
-      else return serial(() => move(old, name)).then(() => { renderTabs(); renderGutter(); });
-    }
+    if (yes && name && name !== old) return renamePath(old, name).then(() => { renderTabs(); renderGutter(); });
     renderTabs(); renderGutter();
   };
   inp.addEventListener("keydown", (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); e.stopPropagation(); });
   inp.addEventListener("blur", () => finish(true));
   inp.focus(); inp.select();
 }
-$("tabs").addEventListener("click", async (e) => {
+$("tabs").addEventListener("click", (e) => {
   const close = e.target.closest("[data-close]"), tab = e.target.closest(".tab[data-i]");
   if (e.target.closest(".rn")) return;
-  if (close) {      // until the tree has its own delete (Task 5), the × deletes the file
-    const p = st.open[+close.dataset.close];
-    if (!(await ask(`Delete ${p}? Its text is gone for good.`, "Delete file"))) return;
-    serial(async () => {
-      if (shell && linked) { await ensureFolder(); await shell.remove(p); }
-      known.delete(p); dirty.delete(p); odd.delete(p);
-      drop(p); closeTab(p);
-      listing = listing.filter((x) => x.path !== p); draw();
-    });
-  } else if (tab) openPath(st.open[+tab.dataset.i]);
+  if (close) closeTab(st.open[+close.dataset.close]);      // only the tab: the file stays (Delete is in the tree)
+  else if (tab) openPath(st.open[+tab.dataset.i]);
 });
 // the + sits next to the tab list, not in it: a list of tabs holds tabs only (screen readers count them)
 $("add").addEventListener("click", () => {
-  let n = 2;
-  while (files.has(`script${n}.sh`) || listing.some((e) => e.path === `script${n}.sh`)) n++;
-  create(`script${n}.sh`, "#!/bin/bash\n\n");
-  rename(st.open.length - 1);
+  const p = newItem("", "file");
+  if (p) rename(st.open.indexOf(p));
 });
 $("tabs").addEventListener("dblclick", (e) => { const tab = e.target.closest(".tab[data-i]"); if (tab && !e.target.closest(".tx")) rename(+tab.dataset.i); });
 $("tabs").addEventListener("keydown", (e) => {
@@ -591,7 +646,7 @@ sayBottom();
 const loaded = loadProject().then(() => { if (st.bottom) setBottom(st.bottom); renderTabs(); loadEditor(); draw(); });
 // for tests/browser.mjs. hold(true): typed text is not written until hold(false), so a test can change a file on both sides
 window.T = {
-  screen, get term() { return term; }, get ready() { return !!pty; },
+  screen, get term() { return term; }, get ready() { return !!pty; }, get looks() { return looks; },
   tree: () => [...$("files").querySelectorAll("[data-path]")].map((el) => ({ path: el.dataset.path, dir: el.classList.contains("dir"), grey: el.dataset.grey || "" })),
   hold(on) { holding = on; if (!on) flush(); },
 };

@@ -265,6 +265,101 @@ const SCENARIOS = {
       assert((await first.run(`localStorage.getItem("bash.v1")`)) === null, "version 1's copy is still there");
     } finally { await first.close(); s.close(); }
   },
+  // the tree by keyboard: a folder, a file in it, rename, delete
+  async treekeys() {
+    const s = await site(), page = await ready(s.url);
+    try {
+      const key = (k) => page.run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true }))`);
+      const name = async (text) => { await page.run(`(() => { const i = document.querySelector("#files input"); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`); };
+      await click(page, "new-dir"); await name("lib");
+      await page.wait(`T.tree().some((e) => e.path === "lib" && e.dir)`, 8000);
+      await page.run(`document.querySelector('#files [data-path="lib"]').focus()`);
+      await click(page, "new-file"); await name("a.sh");
+      await page.wait(`T.tree().some((e) => e.path === "lib/a.sh")`, 8000);
+      await type(page, "ls lib\r"); await shows(page, "a.sh");
+      await page.run(`document.querySelector('#files [data-path="lib/a.sh"]').focus()`);
+      await key("F2"); await name("b c.sh");
+      assert((await state(page)).startsWith("A file name has letters"), "a name with a space was taken");
+      await key("F2"); await name("b.sh");
+      await page.wait(`T.tree().some((e) => e.path === "lib/b.sh")`, 8000);
+      await key("ArrowLeft"); await key("Delete");
+      await page.wait(`document.getElementById("ask").open`); await click(page, "ask-yes");
+      await page.wait(`!T.tree().some((e) => e.path.startsWith("lib"))`, 8000);
+      await type(page, "ls -d lib\r"); await shows(page, "No such file");
+      assert(await page.run(`document.querySelector('#files [role="tree"]') !== null && document.querySelectorAll('#files [role="treeitem"][tabindex="0"]').length === 1`), "the tree is not one tab stop");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // working in the tree keeps the keyboard and the visitor's text: (a) the focus after Enter and after a look,
+  // (b) a rename carries text not written yet, (d) a rename onto a name that is there changes nothing,
+  // (c) a deleted folder with an open tab and unwritten text in it stays deleted; a closed folder stays closed
+  async treework() {
+    const s = await site(), page = await ready(s.url);
+    try {
+      const key = (k) => page.run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true }))`);
+      const name = async (text) => { await page.run(`(() => { const i = document.querySelector("#files input"); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`); };
+      const focus = (p) => page.run(`document.querySelector('#files [data-path="${p}"]').focus()`);
+      const focused = () => page.run(`document.activeElement.closest('#files [role="tree"]') ? document.activeElement.dataset.path : "(not in the tree)"`);
+      const oneStop = () => page.run(`document.querySelectorAll('#files [role="treeitem"][tabindex="0"]').length === 1`);
+      const has = (p) => page.run(`T.tree().some((e) => e.path === ${JSON.stringify(p)})`);
+      const src = () => page.run(`document.getElementById("src").value`);
+      const tabs = () => page.run(`[...document.querySelectorAll("#tabs .nm")].map((t) => t.textContent)`);
+      await type(page, "mkdir d k; echo one > d/x.txt; echo in > k/in.txt; echo two > y.txt\r");
+      await page.wait(`["d/x.txt", "k/in.txt", "y.txt"].every((p) => T.tree().some((e) => e.path === p))`, 8000);
+      // (a)
+      await focus("y.txt"); await key("Enter");
+      await page.wait(`document.getElementById("src").value === "two\\n"`);
+      assert((await focused()) === "y.txt" && (await oneStop()), "after Enter the keyboard is not on the row: " + await focused());
+      await type(page, "touch z.txt\r");
+      await page.wait(`T.tree().some((e) => e.path === "z.txt")`, 8000);
+      assert((await focused()) === "y.txt" && (await oneStop()), "a look took the keyboard from the row: " + await focused());
+      await key("ArrowDown"); assert((await focused()) === "z.txt", "ArrowDown did not go to the next row");
+      await key("Home"); assert((await focused()) === "d", "Home did not go to the first row");
+      // a closed folder: its files are not shown, and it stays closed after a reload (below)
+      await focus("k"); await key("ArrowLeft");
+      await page.wait(`!T.tree().some((e) => e.path === "k/in.txt")`);
+      assert(await page.run(`document.querySelector('#files [data-path="k"]').getAttribute("aria-expanded") === "false" && JSON.parse(localStorage.getItem("bash.v2")).closed.includes("k")`), "the closed folder is not said or not kept");
+      // (b)
+      await page.run("T.hold(true)");
+      await setCode(page, "typed\n");
+      await focus("y.txt"); await key("F2"); await name("w.txt");
+      await page.wait(`T.tree().some((e) => e.path === "w.txt") && !T.tree().some((e) => e.path === "y.txt")`, 8000);
+      assert((await focused()) === "w.txt", "after a rename the keyboard is not on the renamed row: " + await focused());
+      assert((await tabs()).includes("w.txt") && !(await tabs()).includes("y.txt") && (await src()) === "typed\n", "the tab did not follow the rename");
+      await type(page, `echo "[b:$(cat w.txt)]"\r`); await shows(page, "[b:typed]");
+      await page.run("T.hold(false)");
+      // (d)
+      await key("F2"); await name("z.txt");
+      await page.wait(`document.getElementById("state").textContent === "There already is a file called z.txt"`, 8000);
+      assert((await has("w.txt")) && (await has("z.txt")) && (await tabs()).includes("w.txt") && (await src()) === "typed\n", "a refused rename changed something");
+      assert((await focused()) === "w.txt", "after a refused rename the keyboard is not on the row: " + await focused());
+      await type(page, `echo "[d:$(cat w.txt)|$(cat z.txt)]"\r`); await shows(page, "[d:typed|]");
+      // (c)
+      await page.run(`document.querySelector('#files [data-path="d/x.txt"]').click()`);
+      await page.wait(`document.getElementById("src").value === "one\\n"`);
+      await page.run("T.hold(true)");
+      await setCode(page, "late\n");      // typed, not written: it must not bring the folder back
+      await focus("d"); await key("Delete");
+      await page.wait(`document.getElementById("ask").open`);
+      assert((await page.run(`document.getElementById("ask-text").textContent`)) === "Delete the folder d and everything in it?", "the question is not the folder's");
+      await click(page, "ask-yes");
+      await page.wait(`!T.tree().some((e) => e.path === "d" || e.path.startsWith("d/"))`, 8000);
+      await page.run("T.hold(false)");
+      assert(!(await tabs()).includes("d/x.txt"), "the tab of a deleted file is still open");
+      assert((await focused()) !== "(not in the tree)" && (await oneStop()), "after the delete the keyboard left the tree");
+      const n = await page.run("T.looks");
+      await page.wait(`T.looks >= ${n + 2}`, 15000);
+      assert(!(await has("d")), "the deleted folder came back after two looks");
+      await type(page, "ls -d d\r"); await shows(page, "cannot access 'd': No such file");
+      await page.run("location.reload()");
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      await page.wait(`T.tree().some((e) => e.path === "w.txt") && T.looks >= 1`, 8000);
+      assert(!(await has("d")) && (await has("k")) && !(await has("k/in.txt")), "after a reload: the deleted folder is back, or the closed one is open: " + await page.run("JSON.stringify(T.tree())"));
+      await type(page, `ls -d ~/project/d; echo "[r:$(cat ~/project/w.txt)]"\r`); await shows(page, "[r:typed]");
+      assert((await page.run("T.screen()")).includes("cannot access '/home/user/project/d': No such file"), "the deleted folder is back in the Linux after a reload");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
 };
 
 const want = process.argv.slice(2).filter((a) => a !== "all");

@@ -64,15 +64,27 @@ select.text { width: 15ch; padding-right: 4px; appearance: auto; }
 #term { flex: 1; min-height: 0; padding: 6px 0 2px 10px; overflow: hidden; }
 
 /* ---------- the file tree: ~/project, left of the editor ---------- */
-#files { min-width: 0; min-height: 0; padding: 6px 0; overflow: auto; background: var(--paper); border-right: 1px solid var(--rule); font: 12.5px/1.2 var(--mono); }
+#files { min-width: 0; min-height: 0; padding: 0 0 6px; overflow: auto; background: var(--paper); border-right: 1px solid var(--rule); font: 12.5px/1.2 var(--mono); }
+#files .head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 6px 6px 4px 12px; }
+#files h2 { flex: 1; margin: 0; font: 600 11.5px/1 var(--ui); color: var(--muted); }
 #files ul { margin: 0; padding: 0; list-style: none; }
-#files ul ul { padding-left: 14px; }
-#files .row { display: block; width: 100%; padding: 4px 12px; border: 0; background: none; color: var(--ink); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
-#files .dir { font-weight: 600; cursor: default; }
-#files .dir::after { content: "/"; color: var(--muted); }
+/* one row per item; its depth is its indent (a class: the content security policy refuses style attributes) */
+#files .row { display: flex; align-items: center; padding: 4px 6px 4px 12px; color: var(--ink); white-space: nowrap; cursor: pointer; }
+#files .l2 { padding-left: 26px; } #files .l3 { padding-left: 40px; } #files .l4 { padding-left: 54px; } #files .l5 { padding-left: 68px; }
+#files .l6 { padding-left: 82px; } #files .l7 { padding-left: 96px; } #files .l8 { padding-left: 110px; }
+#files .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#files .dir .nm { font-weight: 600; }
+#files .dir .nm::before { content: "▾ "; content: "▾ " / ""; color: var(--muted); }      /* aria-expanded says it: nothing to read out */
+#files .dir[aria-expanded="false"] .nm::before { content: "▸ "; content: "▸ " / ""; }
+#files .dir .nm::after { content: "/"; color: var(--muted); }
 #files .grey { color: var(--muted); }
-#files button.row:hover, #files [aria-current] { background: var(--sheet); }
+#files .row:hover, #files [aria-current] { background: var(--sheet); }
 #files .row:focus-visible { outline-offset: -2px; }      /* the panel scrolls, so an outline outside the row would be cut off */
+#files .act { visibility: hidden; padding: 0 4px; border-radius: 4px; color: var(--muted); }
+#files .row:hover .act, #files [aria-selected="true"] .act { visibility: visible; }
+#files .act:hover { background: var(--wash-crash); color: var(--ink); }
+#files .rn { flex: 1; min-width: 0; width: auto; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* ---------- file tabs ---------- */
 .tabbar { display: flex; align-items: flex-end; gap: 10px; padding: 6px 8px 0; background: var(--paper); border-bottom: 1px solid var(--rule); }

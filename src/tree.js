@@ -1,33 +1,149 @@
-// The file tree: ~/project as the last look at the Linux saw it. A plain list for now; what a click on a file
-// means (open it, or say why it cannot be opened) is the page's (on.open).
+// The file tree: ~/project as the last look at the Linux saw it, worked by mouse and by keyboard (the ARIA tree
+// pattern). What an action means for the files (open, make, rename, delete) is the page's (on); the tree asks names
+// in the row and keeps the keyboard where it was.
+import { okPath } from "./project.js";
+
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const up = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+export const NAME_RULE = "A file name has letters, digits, dots, - and _ and no spaces: backup.sh, names.txt";
+const NOT_KEPT = { size: "not kept: larger than 1 MB", binary: "not kept: not a text file", name: "not kept: this name can only be used in the terminal", full: "not kept: the project is over 5 MB" };
 
-/** root: the panel's element. on: { open(path) } (Task 5 adds create, rename, remove).
- *  -> { render(entries, { current, grey }) }   entries: [{ path, dir }]; current: the open file's path;
- *  grey: Map path -> why it is not kept ("name" | "size" | "full" | "binary").
- *  Order: folders before files, then by name; a folder's content under it, indented. */
+/** root: the panel (#files), holding #new-file, #new-dir and the list with role="tree".
+ *  on: { open(path), create(dir, kind) -> path | "", rename(path, to) -> Promise<bool>, remove(path), fold(path, shut), say(text) }
+ *  -> { render(entries, { current, grey, closed }), edit(path) }   entries: [{ path, dir }]; current: the open file;
+ *  grey: Map path -> why it is not kept ("name" | "size" | "full" | "binary"); closed: [path] of closed folders.
+ *  Order: folders before files, then by name; one row per visible item, its depth in aria-level. */
 export function createTree(root, on) {
-  let last = "";
-  root.addEventListener("click", (e) => {
-    const row = e.target.closest("button[data-path]");
-    if (row) on.open(row.dataset.path);
+  const list = root.querySelector('[role="tree"]');
+  let args = [[], { current: "", grey: new Map(), closed: [] }];
+  let chosen = "";      // the item the visitor last went to: New file and New folder act in its folder
+  let last = "", order = [], editing = false;
+  const rowOf = (p) => [...list.querySelectorAll('[role="treeitem"]')].find((r) => r.dataset.path === p);
+  const entry = (p) => args[0].find((e) => e.path === p);
+
+  function build() {
+    const [entries, { current, grey, closed }] = args, shut = new Set(closed), under = new Map(), rows = [];
+    for (const e of entries) {
+      if (!under.has(up(e.path))) under.set(up(e.path), []);
+      under.get(up(e.path)).push(e);
+    }
+    const walk = (dir, level) => {
+      const kids = (under.get(dir) || []).sort((a, b) => b.dir - a.dir || (a.path < b.path ? -1 : 1));
+      kids.forEach((e, i) => {
+        rows.push({ e, level, pos: i + 1, size: kids.length });
+        if (e.dir && !shut.has(e.path)) walk(e.path, level + 1);
+      });
+    };
+    walk("", 1);
+    const vis = rows.map((r) => r.e.path);
+    // chosen gone (deleted, renamed, inside a folder that closed): its nearest shown folder, else the item now where it was
+    if (chosen && !vis.includes(chosen)) {
+      let p = up(chosen);
+      while (p && !vis.includes(p)) p = up(p);
+      chosen = p || vis[Math.min(Math.max(order.indexOf(chosen), 0), vis.length - 1)] || "";
+    }
+    const stop = chosen || (vis.includes(current) ? current : vis[0]);      // the one tab stop
+    order = vis;
+    return rows.map(({ e, level, pos, size }) => {
+      const why = grey.get(e.path), name = esc(e.path.slice(e.path.lastIndexOf("/") + 1));
+      return `<li role="treeitem" class="row${e.dir ? " dir" : ""}${why ? " grey" : ""} l${Math.min(level, 8)}" data-path="${esc(e.path)}"${why ? ` data-grey="${why}" title="${NOT_KEPT[why]}"` : ""}` +
+        ` aria-level="${level}" aria-setsize="${size}" aria-posinset="${pos}" aria-selected="${e.path === chosen}" tabindex="${e.path === stop ? 0 : -1}"` +
+        `${e.dir ? ` aria-expanded="${!shut.has(e.path)}"` : ""}${e.path === current ? ' aria-current="true"' : ""}>` +
+        `<span class="nm">${name}</span>${why ? `<span class="sr">, ${NOT_KEPT[why]}</span>` : ""}` +
+        `<span class="act" data-act="rename" title="Rename (F2)" aria-hidden="true">✎</span><span class="act" data-act="remove" title="Delete (Delete key)" aria-hidden="true">×</span></li>`;
+    }).join("");
+  }
+  /** The list as args says; focus: the tree is to have the keyboard afterwards (it had it, or an edit just ended). */
+  function paint(focus) {
+    const had = focus || list.contains(document.activeElement), html = build();
+    if (html !== last) list.innerHTML = last = html;      // the same tree every two seconds: nothing is touched
+    if (had) (list.querySelector('[tabindex="0"]') || root.querySelector("#new-file")).focus();      // the last item gone: the keyboard stays in the panel
+  }
+
+  // the visitor goes to an item: it becomes the chosen one and the tab stop, without building the list again
+  // (a list built anew under a mouse button would lose the click)
+  list.addEventListener("focusin", (e) => {
+    const row = e.target.closest('[role="treeitem"]');
+    if (!row || row.dataset.path === chosen) return;
+    for (const r of list.querySelectorAll('[tabindex="0"], [aria-selected="true"]')) { r.tabIndex = -1; r.setAttribute("aria-selected", "false"); }
+    row.tabIndex = 0; row.setAttribute("aria-selected", "true");
+    chosen = row.dataset.path;
+    last = build();
   });
-  return {
-    render(entries, { current, grey }) {
-      const under = new Map();      // folder ("" = the top) -> what is in it
-      for (const e of entries) {
-        if (!under.has(up(e.path))) under.set(up(e.path), []);
-        under.get(up(e.path)).push(e);
+
+  function act(what, p) {
+    const why = entry(p) && args[1].grey.get(p);
+    if (why) return on.say(`${p} can only be renamed or deleted in the terminal (${NOT_KEPT[why]})`);
+    if (what === "rename") edit(p); else on.remove(p);
+  }
+  list.addEventListener("click", (e) => {
+    const row = e.target.closest('[role="treeitem"]');
+    if (!row || e.target.closest("input")) return;
+    const p = row.dataset.path, a = e.target.closest("[data-act]");
+    if (a) act(a.dataset.act, p);
+    else if (row.classList.contains("dir")) on.fold(p, row.getAttribute("aria-expanded") === "true");
+    else on.open(p);
+  });
+  list.addEventListener("keydown", (e) => {
+    const row = e.target;
+    if (row.getAttribute?.("role") !== "treeitem" || e.altKey || e.ctrlKey || e.metaKey) return;      // the name's input has its own keys
+    const rows = [...list.querySelectorAll('[role="treeitem"]')], i = rows.indexOf(row), p = row.dataset.path;
+    const dir = row.classList.contains("dir"), open = row.getAttribute("aria-expanded") === "true";
+    const go = (r) => r?.focus();
+    switch (e.key) {
+      case "ArrowDown": go(rows[i + 1]); break;
+      case "ArrowUp": go(rows[i - 1]); break;
+      case "Home": go(rows[0]); break;
+      case "End": go(rows[rows.length - 1]); break;
+      case "ArrowRight": if (dir && !open) on.fold(p, false); else if (dir && rows[i + 1] && up(rows[i + 1].dataset.path) === p) go(rows[i + 1]); break;
+      case "ArrowLeft": if (dir && open) on.fold(p, true); else go(rows.find((r) => r.dataset.path === up(p))); break;
+      case "Enter": case " ": if (dir) on.fold(p, open); else on.open(p); break;
+      case "F2": act("rename", p); break;
+      case "Delete": act("remove", p); break;
+      default: return;
+    }
+    e.preventDefault();
+  });
+
+  /** The item's name in an input, as the tabs do it. Enter takes it, Escape keeps the old one; leaving the field takes it too. */
+  function edit(p) {
+    const row = rowOf(p);
+    if (!row || editing) return;
+    editing = true; chosen = p; last = "";      // the list no longer is what was built: finish builds it anew
+    const inp = document.createElement("input");
+    inp.className = "rn"; inp.value = p.slice(p.lastIndexOf("/") + 1); inp.spellcheck = false;
+    inp.setAttribute("aria-label", `New name for ${p}`);
+    row.querySelector(".nm").replaceWith(inp);
+    let done = false;
+    const finish = async (yes, focus) => {
+      if (done) return;
+      done = true; inp.readOnly = true;
+      const name = inp.value.trim(), to = (up(p) ? up(p) + "/" : "") + name;
+      if (yes && name && to !== p) {
+        if (!okPath(to)) on.say(NAME_RULE);      // the old name stays, and the row keeps the keyboard
+        else if ((await on.rename(p, to)) && chosen === p) chosen = to;
       }
-      // a nested list indents by itself: no style attribute, which the content security policy would refuse
-      const list = (dir) => (under.get(dir) || []).sort((a, b) => b.dir - a.dir || (a.path < b.path ? -1 : 1)).map((e) => {
-        const name = esc(e.path.slice(dir ? dir.length + 1 : 0)), why = grey.get(e.path), attrs = `data-path="${esc(e.path)}"${why ? ` data-grey="${why}"` : ""}`;
-        if (e.dir) return `<li><span class="row dir${why ? " grey" : ""}" ${attrs}>${name}</span><ul>${list(e.path)}</ul></li>`;
-        return `<li><button class="row${why ? " grey" : ""}" ${attrs}${e.path === current ? ' aria-current="true"' : ""}>${name}</button></li>`;
-      }).join("");
-      const html = `<ul>${list("")}</ul>`;
-      if (html !== last) root.innerHTML = last = html;      // the same tree every two seconds: the focus stays where it is
-    },
+      editing = false;
+      paint(focus);      // what came while the name was asked is drawn now
+    };
+    inp.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") { e.preventDefault(); finish(true, true); } else if (e.key === "Escape") { e.preventDefault(); finish(false, true); }
+    });
+    inp.addEventListener("blur", () => finish(true, false));
+    inp.focus(); inp.select();
+  }
+
+  // New file / New folder: in the chosen folder, in the folder of the chosen file, or at the top
+  const make = (kind) => {
+    const e = entry(chosen), p = on.create(!e ? "" : e.dir ? e.path : up(e.path), kind);
+    if (p) edit(p);
+  };
+  root.querySelector("#new-file").addEventListener("click", () => make("file"));
+  root.querySelector("#new-dir").addEventListener("click", () => make("dir"));
+
+  return {
+    render(entries, opts) { args = [entries, opts]; if (!editing) paint(false); },      // during an edit the input stays; finish draws
+    edit,
   };
 }

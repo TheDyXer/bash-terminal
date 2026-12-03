@@ -37,7 +37,10 @@
   <button class="text" id="notice-x" aria-label="Close this message">×</button>
 </div>
 <main id="app">
-  <nav id="files" aria-label="Files"></nav>
+  <nav id="files" aria-label="Files">
+    <div class="head"><h2>Files</h2><button class="text" id="new-file" title="New file in the chosen folder">New file</button><button class="text" id="new-dir" title="New folder in the chosen folder">New folder</button></div>
+    <ul role="tree" aria-label="Files in ~/project"></ul>
+  </nav>
   <section class="editor-pane" aria-label="Scripts">
     <div class="tabbar">
       <div class="tabs" id="tabs" role="tablist" aria-label="Open files"></div>
@@ -75,7 +78,7 @@
     <li><b>Read the red mark.</b> While you type, bash checks the open script (<code>bash -n</code>). A line it cannot read gets a red mark, and its message stands at the top.</li>
   </ol>
   <h3>Your files</h3>
-  <p>The list on the left is the folder <code>~/project</code> of the Linux: a file you make in the terminal shows up there within two seconds, and a click opens it. What you type is written into the folder as you type. Its text files are kept in this browser, up to 1 MB each and 5 MB in all. Files in grey (larger, not text, or with a name the page does not handle) are not kept: use them in the terminal; they are gone when the page is reloaded. Save file downloads the open tab.</p>
+  <p>The list on the left is the folder <code>~/project</code> of the Linux: a file you make in the terminal shows up there within two seconds, and a click opens it. New file and New folder make one in the chosen folder; on a chosen row F2 renames and Delete deletes (or the ✎ and × on the row), the arrow keys move and open and close folders. What you type is written into the folder as you type. Its text files are kept in this browser, up to 1 MB each and 5 MB in all. Files in grey (larger, not text, or with a name the page does not handle) are not kept: use them in the terminal; they are gone when the page is reloaded. Save file downloads the open tab.</p>
   <h3>What runs here</h3>
   <p><b>Debian 13</b> with the real <b>bash</b>, on a Linux kernel that runs inside this tab (<a href="https://github.com/pithings/unkernel" rel="noopener">unkernel</a>, WebAssembly). Your scripts run on your own computer, not on a server. You are the user <code>user</code>, and <code>sudo</code> asks for no password. The first visit downloads about 10 MB; after that it starts in a second, also without internet.</p>
   <h3>Installing programs, and the internet</h3>
