@@ -1,0 +1,60 @@
+// The rules of the project folder: which files the browser keeps, and what a look at the Linux's folder means.
+// Pure functions, so they run under Node in the tests (tests/project.test.mjs).
+
+/** One part of a path: nothing that could be an option, a hidden file or a way out of the folder. */
+export const SEG = /^[A-Za-z0-9_][\w.-]{0,63}$/;
+export const MAX_FILE = 1 << 20, MAX_ALL = 5 << 20, MAX_DEPTH = 8;
+
+/** every part of the path matches SEG, and there are at most MAX_DEPTH parts */
+export function okPath(path) {
+  const parts = path.split("/");
+  return parts.length <= MAX_DEPTH && parts.every((p) => SEG.test(p));
+}
+
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+/** no NUL byte, and valid UTF-8 */
+export function isText(bytes) {
+  if (bytes.includes(0)) return false;
+  try { utf8.decode(bytes); return true; } catch { return false; }
+}
+
+/** entries: [{ path, dir, size }] -> Map path -> "" (kept) | "name" | "size" | "full".
+ *  A file under a "name" folder fails okPath too: the folder's parts are its own. */
+export function kept(entries) {
+  const out = new Map();
+  for (const e of entries) out.set(e.path, !okPath(e.path) ? "name" : !e.dir && e.size > MAX_FILE ? "size" : "");
+  let all = 0;
+  const files = entries.filter((e) => !e.dir && out.get(e.path) === "").sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  for (const f of files) {
+    if (all + f.size > MAX_ALL) out.set(f.path, "full");
+    else all += f.size;
+  }
+  return out;
+}
+
+/** What a look at the Linux's folder means.
+ *  listing: [{ path, size, mtime }] of the kept files; known: Map path -> { size, mtime, seen }; dirty: Set of paths.
+ *  -> { read, gone, clash }. A file written in the second of the last look may change again within that second
+ *  without its mtime moving, so it is read once more. A dirty path the page never wrote counts as changed. */
+export function compare(listing, known, dirty) {
+  const read = [], clash = [], listed = new Set();
+  for (const { path, size, mtime } of listing) {
+    listed.add(path);
+    const k = known.get(path);
+    const changed = !k || k.size !== size || k.mtime !== mtime;
+    if (dirty.has(path)) { if (changed) clash.push(path); }
+    else if (changed || k.mtime >= k.seen - 1) read.push(path);
+  }
+  const gone = [...known.keys()].filter((p) => !listed.has(p) && !dirty.has(p));
+  return { read, gone, clash };
+}
+
+/** version 1's saved state (the parsed value of localStorage "bash.v1") -> { files: [{ path, text }], cur: path } or null */
+export function fromV1(saved) {
+  const list = saved?.files;
+  if (!Array.isArray(list) || !list.length) return null;
+  if (!list.every((f) => typeof f?.name === "string" && okPath(f.name) && typeof f.text === "string")) return null;
+  const files = list.map((f) => ({ path: f.name, text: f.text }));
+  return { files, cur: (Number.isInteger(saved.cur) && files[saved.cur] || files[0]).path };
+}

@@ -1,0 +1,61 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { okPath, isText, kept, compare, fromV1, MAX_FILE, MAX_ALL } from "../src/project.js";
+
+test("okPath: plain names in at most 8 folders, nothing that could be an option or leave the folder", () => {
+  for (const ok of ["count.sh", "lib/colors.sh", "a/b/c/d/e/f/g/h.txt", "Makefile", "_x.sh"]) assert.ok(okPath(ok), ok);
+  for (const bad of ["", "-n", ".bashrc", "lib/.hidden", "../x.sh", "a b.txt", "a//b", "/abs", "a/b/c/d/e/f/g/h/i.txt", "x\ny", "a/", "$(id).sh"]) assert.ok(!okPath(bad), JSON.stringify(bad));
+});
+
+test("isText: UTF-8 without a NUL byte", () => {
+  assert.ok(isText(new TextEncoder().encode("echo \"ő\"\n")));
+  assert.ok(isText(new Uint8Array(0)));
+  assert.ok(!isText(new Uint8Array([0x61, 0x00, 0x62])));
+  assert.ok(!isText(new Uint8Array([0xff, 0xfe, 0x41])));
+});
+
+test("kept: names, sizes, and 5 MB in all, in path order", () => {
+  const k = kept([
+    { path: "a.sh", dir: false, size: 10 },
+    { path: "big.bin", dir: false, size: MAX_FILE + 1 },
+    { path: "edge.txt", dir: false, size: MAX_FILE },
+    { path: "my file.txt", dir: false, size: 3 },
+    { path: ".env", dir: false, size: 3 },
+    { path: "lib", dir: true, size: 0 },
+    { path: "lib/colors.sh", dir: false, size: 20 },
+    { path: "odd dir", dir: true, size: 0 },
+    { path: "odd dir/x.sh", dir: false, size: 5 },
+  ]);
+  assert.deepEqual(Object.fromEntries(k), { "a.sh": "", "big.bin": "size", "edge.txt": "", "my file.txt": "name", ".env": "name",
+    "lib": "", "lib/colors.sh": "", "odd dir": "name", "odd dir/x.sh": "name" });
+  const many = Array.from({ length: 7 }, (_, i) => ({ path: `f${i}.txt`, dir: false, size: MAX_FILE }));
+  assert.deepEqual([...kept(many).values()], ["", "", "", "", "", "full", "full"]);      // five fit into MAX_ALL
+});
+
+test("compare: what to read, what is gone, what clashes", () => {
+  const known = new Map([
+    ["same.sh", { size: 5, mtime: 100, seen: 200 }],
+    ["grew.sh", { size: 5, mtime: 100, seen: 200 }],
+    ["touched.sh", { size: 5, mtime: 100, seen: 200 }],
+    ["fresh.sh", { size: 5, mtime: 200, seen: 200 }],        // written in the second of the last look
+    ["typed.sh", { size: 5, mtime: 100, seen: 200 }],
+    ["typed-same.sh", { size: 5, mtime: 100, seen: 200 }],
+    ["deleted.sh", { size: 5, mtime: 100, seen: 200 }],
+    ["typed-deleted.sh", { size: 5, mtime: 100, seen: 200 }],
+  ]);
+  const listing = [
+    { path: "same.sh", size: 5, mtime: 100 }, { path: "grew.sh", size: 9, mtime: 100 }, { path: "touched.sh", size: 5, mtime: 150 },
+    { path: "fresh.sh", size: 5, mtime: 200 }, { path: "typed.sh", size: 7, mtime: 190 }, { path: "typed-same.sh", size: 5, mtime: 100 },
+    { path: "new.txt", size: 1, mtime: 199 },
+  ];
+  const r = compare(listing, known, new Set(["typed.sh", "typed-same.sh", "typed-deleted.sh"]));
+  assert.deepEqual(r.read.sort(), ["fresh.sh", "grew.sh", "new.txt", "touched.sh"]);
+  assert.deepEqual(r.clash, ["typed.sh"]);
+  assert.deepEqual(r.gone, ["deleted.sh"]);
+});
+
+test("fromV1: version 1's tabs become the project's files", () => {
+  assert.deepEqual(fromV1({ files: [{ name: "script.sh", text: "echo 1\n" }, { name: "names.txt", text: "a\n" }], cur: 1, bottom: 300 }),
+    { files: [{ path: "script.sh", text: "echo 1\n" }, { path: "names.txt", text: "a\n" }], cur: "names.txt" });
+  for (const bad of [null, {}, { files: [] }, { files: [{ name: "../x", text: "" }] }, { files: [{ name: "a.sh" }] }, "x"]) assert.equal(fromV1(bad), null);
+});
