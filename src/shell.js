@@ -52,21 +52,27 @@ export class Shell {
   /** Runs go after every write asked for before it, also after one that failed. */
   #queued(go) { return (this.#queue = this.#queue.then(go, go)); }
 
-  /** Everything under ~/project, names as they are. -> { now, entries: [{ path, dir, size, mtime }] }
-   *  (now and mtime: the Linux's clock, in seconds). Only options GNU and busybox both have.
-   *  A path with a newline in it is left out by find ($1 is a newline), so no line can pass for another file;
-   *  find's exit is ignored, so a file removed while it looks costs only its own line. */
+  /** Everything under ~/project, names as they are. -> { now, id, entries: [{ path, dir, size, mtime }] }
+   *  (now and mtime: the Linux's clock, in seconds; id: the folder's own, new when the folder is made again).
+   *  Only options GNU and busybox both have. A path with a newline in it is left out by find ($1 is a newline),
+   *  so no line can pass for another file. A file removed while find looks costs only its own line; any other
+   *  complaint (a folder it cannot read) makes it throw, so a listing never shrinks quietly.
+   *  No ~/project: throws an error with missing: true. */
   async list() {
-    const out = await this.#sh(`date +%s && cd "$0" || exit 1
-find . -mindepth 1 ! -path "*$1*" \\( -type d -o -type f \\) -exec stat -c '%F|%s|%Y|%n' {} + 2>/dev/null
-exit 0`, [PROJECT, "\n"]);
-    const [now, ...rows] = out.split("\n");
+    const r = await this.#vm.exec("sh", ["-c", `[ -d "$0" ] || exit 3
+date +%s && stat -c %i.%W "$0" && cd "$0" || exit 1
+find . -mindepth 1 ! -path "*$1*" \\( -type d -o -type f \\) -exec stat -c '%F|%s|%Y|%n' {} +
+exit 0`, PROJECT, "\n"]);
+    if (r.exitCode === 3) throw Object.assign(new Error(`${PROJECT} is missing`), { missing: true });
+    const said = (r.stderr || "").split("\n").filter((l) => l.trim() && !l.endsWith("No such file or directory"));
+    if (r.exitCode !== 0 || said.length) throw new Error(said.join("\n").trim() || `sh ended with ${r.exitCode}`);
+    const [now, id, ...rows] = r.stdout.split("\n");
     const entries = [];
     for (const row of rows) {
       const m = LINE.exec(row);
       if (m) entries.push({ path: m[4], dir: m[1] === "directory", size: +m[2], mtime: +m[3] });
     }
-    return { now: +now, entries };
+    return { now: +now, id, entries };
   }
 
   /** -> Uint8Array: the file's bytes. The caller has looked at its size.

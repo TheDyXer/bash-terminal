@@ -2,7 +2,7 @@
 // What is asked of the Linux is in shell.js, the rules of the folder in project.js; this file is the DOM around them.
 import { EXAMPLES } from "./examples.js";
 import { Shell, isScript } from "./shell.js";
-import { kept, compare, isText, fromV1, okPath } from "./project.js";
+import { kept, compare, isText, fromV1, okPath, MAX_FILE } from "./project.js";
 import { openStore } from "./store.js";
 import { createTree } from "./tree.js";
 import { XTERM, XTERM_FIT } from "./build.js";
@@ -15,6 +15,9 @@ const LOOK = 2000;               // ms between two looks at ~/project
 const HELLO = '#!/bin/bash\n\necho "Hello!"\n';
 const READY = "Ready. Press Run (F9), or type in the terminal";
 const MISSING = "~/project is missing in the terminal: your files here were kept";
+const PUT_BACK = "~/project was missing in the terminal: your files were put back";
+const UNREADABLE = "~/project cannot be read in the terminal: your files here were kept";
+const clashed = (path) => `${path} changed in the terminal while you typed: your text was kept`;
 const WHY = { size: "larger than 1 MB", binary: "not a text file", name: "its name has characters the page does not handle", full: "the project is over 5 MB" };
 const notKept = (path, why) => `${path} is not kept and cannot be opened here: use the terminal (${WHY[why]})`;
 const asFiles = (x) => x.files.map((f) => ({ path: f.name, text: f.text }));      // examples.js names them as version 1 did
@@ -26,10 +29,12 @@ const count = (name) => { try { window.umami?.track(name); } catch { /* a blocke
 // known: a file as the page last read or wrote it in the Linux ({ size, mtime, seen }); dirty: typed, not yet written there.
 let st = { open: [], cur: "", bottom: 0 };      // kept as bash.v2
 let store = null, files = new Map();
-const known = new Map(), dirty = new Set(), binary = new Set();
+const known = new Map(), dirty = new Set();
+const odd = new Map();      // path -> "binary" | "size": kept by its listed size, but its bytes said otherwise
 let listing = [], grey = new Map();      // what the last look saw: the tree shows it
 let linked = false;      // the Linux has the project (restore is done)
-let missing = false, holding = false, warned = false;
+let folder = "";         // ~/project's id as last listed: another id means it was made again
+let missing = false, unreadable = false, holding = false, warned = false;
 let shell = null, pty = null, term = null;      // the Linux side, once it runs
 let marks = new Map();                           // path -> Map(line -> what bash -n said)
 let lines = 1, charW = 8, lastScript = "";
@@ -41,10 +46,10 @@ function setState(text, kind) { if ($("state").textContent !== text) $("state").
 function chip(text, kind) { $("engine").textContent = text; $("engine").dataset.kind = kind; }
 function notice(text, reload) { $("notice-text").textContent = text; $("notice-do").hidden = !reload; $("notice").hidden = false; }
 function fail(e) { setState(String(e && e.message || e), "err"); }
-// what bash -n says about the open script; what the last look had to say (stays until the visitor types); whether the "terminal is busy" message is up
-let problem = "", note = "", busy = false;
-function settle() { busy = false; if (note) setState(note, "wait"); else if (problem) setState(problem, "err"); else setState(READY); }
-function say(text) { note = text; settle(); }
+// what bash -n says about the open script; what a look or a failed write had to say (stays until the visitor types); whether the "terminal is busy" message is up
+let problem = "", note = "", noteKind = "wait", busy = false;
+function settle() { busy = false; if (note) setState(note, noteKind); else if (problem) setState(problem, "err"); else setState(READY); }
+function say(text, kind = "wait") { note = text; noteKind = kind; settle(); }
 function ask(text, yes) {
   const d = $("ask");
   $("ask-text").textContent = text; $("ask-yes").textContent = yes;
@@ -88,31 +93,54 @@ async function loadProject() {
 let chain = Promise.resolve();
 const serial = (go) => (chain = chain.then(go).catch(fail));
 
-/** Typed text into the Linux (and the store). The Linux not up yet: the store only, and restore brings it there. */
+/** Typed text into the Linux (and the store). The Linux not up yet: the store only, and restore brings it there.
+ *  A write that failed stays on the status line until a write of that file works, or the visitor types. */
 async function writeOut(path) {
   const t = files.get(path);
   if (typeof t !== "string") { dirty.delete(path); return; }
   keep(path, t);
   if (!shell || !linked) return;
+  const failed = `Could not write ${path} into the Linux:`;
   try {
     const r = await shell.write(path, t);
     known.set(path, { size: r.size, mtime: r.mtime, seen: r.mtime });      // so the next look reads it once more, and finds the same text
     if (files.get(path) === t) dirty.delete(path);
-  } catch (e) { fail(e); }
+    if (note.startsWith(failed)) say("");
+  } catch (e) { say(`${failed} ${e && e.message || e}`, "err"); }
 }
 /** The Linux gets the files. known then holds them as they are there, before the terminal can change them: a file
- *  typed in from now on, and changed in the terminal too, is a clash; one only typed in is not. */
+ *  typed in from now on, and changed in the terminal too, is a clash; one only typed in is not. -> the listing after */
 async function restore(list) {
   await shell.restore(list);
   const found = await shell.list(), sent = new Map(list.map((f) => [f.path, f.text]));
   for (const e of found.entries) if (!e.dir && typeof sent.get(e.path) === "string") known.set(e.path, { size: e.size, mtime: e.mtime, seen: found.now });
+  folder = found.id;
+  return found;
+}
+/** ~/project went missing in the terminal (removed, moved away, made again): that never means "these files were
+ *  deleted". What the page has and the folder lacks goes back, with the page's text; what is listed is left to the
+ *  compare with the known it had, so a file changed in a moved folder is read, not overwritten. -> the listing after */
+async function putBack(found) {
+  const listed = new Set(found.entries.map((e) => e.path));
+  const back = [...files].filter(([p]) => !listed.has(p)).map(([path, t]) => ({ path, text: t }));
+  const after = await restore(back);
+  missing = false;
+  if (back.length) say(PUT_BACK); else if (note === MISSING) say("");
+  return after;
+}
+/** Before the page writes into ~/project: a folder that went missing gets the project back first. */
+async function ensureFolder() {
+  if (missing) await putBack(await shell.list().catch((e) => { if (e.missing) return { entries: [] }; throw e; }));
 }
 let flushTimer = 0;
 function later() { clearTimeout(flushTimer); flushTimer = setTimeout(flush, 250); }
 function flush() {
   clearTimeout(flushTimer);
+  // the store gets typed text now, not when the chain gets to it behind a long look
+  if (store) for (const p of dirty) if (typeof files.get(p) === "string") keep(p, files.get(p));
   if (holding) return Promise.resolve();
   return serial(async () => {
+    if (shell && linked) await ensureFolder();
     const todo = [...dirty];
     for (const p of todo) await writeOut(p);
     if (todo.length) check();
@@ -123,12 +151,15 @@ function flush() {
 async function look() {
   if (!shell) return;
   let found;
-  try { found = await shell.list(); } catch {
-    // removed or renamed in the terminal: nothing here changes; typing makes the folder again (shell.write)
-    if (!missing) { missing = true; say(MISSING); }
+  try {
+    found = await shell.list();
+    if (missing || found.id !== folder) found = await putBack(found);
+  } catch (e) {      // nothing here changes: a folder that cannot be listed never means "these files were deleted"
+    if (e && e.missing) { if (!missing) { missing = true; say(MISSING); } }
+    else if (!unreadable) { unreadable = true; say(UNREADABLE); }
     return;
   }
-  if (missing) { missing = false; if (note === MISSING) say(""); }
+  if (unreadable) { unreadable = false; if (note === UNREADABLE) say(""); }
   const why = kept(found.entries), at = new Map(found.entries.map((e) => [e.path, e]));
   const { read, gone, clash } = compare(found.entries.filter((e) => !e.dir && why.get(e.path) === ""), known, dirty);
   const had = new Map(read.map((p) => [p, files.get(p)]));      // not dirty: what the Linux had when the page last knew
@@ -137,37 +168,39 @@ async function look() {
     try {
       const bytes = await shell.read(p), e = at.get(p);
       known.set(p, { size: e.size, mtime: e.mtime, seen: found.now });
-      const t = isText(bytes) ? new TextDecoder().decode(bytes) : null;
+      const bad = bytes.length > MAX_FILE ? "size" : isText(bytes) ? "" : "binary";      // larger: it grew after the listing
+      const t = bad ? null : new TextDecoder().decode(bytes);
       if (dirty.has(p)) {      // typed while it was read: the typed text stays and is written with the next flush
-        if (t !== had.get(p)) say(`${p} changed in the terminal while you typed: your text was kept`);
+        if (t !== had.get(p)) say(clashed(p));
         continue;
       }
-      if (t === null) {
-        binary.add(p);
+      if (bad) {
+        odd.set(p, bad);
         if (files.has(p)) drop(p);
-        if (closeTab(p)) say(notKept(p, "binary"));
+        if (closeTab(p)) say(notKept(p, bad));
         continue;
       }
-      binary.delete(p);
+      odd.delete(p);
       if (files.get(p) !== t) { keep(p, t); if (p === st.cur) { showText(); changed = true; } }
     } catch { /* gone between the listing and the reading, or the like: skipped, the next look sees it again */ }
   }
   for (const p of gone) {
-    known.delete(p); binary.delete(p);
+    if (dirty.has(p)) continue;      // typed in while the look read: see below
+    known.delete(p); odd.delete(p);
     if (files.has(p)) drop(p);
     if (closeTab(p)) say(why.get(p) ? notKept(p, why.get(p)) : `${p} was deleted in the terminal`);
   }
-  for (const p of clash) {
-    say(`${p} changed in the terminal while you typed: your text was kept`);
-    await writeOut(p);
-  }
+  // typed in a file that the terminal changed, removed or made larger than the page keeps: the typed text wins
+  const both = new Set(clash);
+  for (const p of dirty) if (known.has(p) && (!at.has(p) || why.get(p) === "size")) both.add(p);
+  for (const p of both) { say(clashed(p)); await writeOut(p); }
   // folders are kept too, so an empty one comes back after a reload
   const dirs = new Set(found.entries.filter((e) => e.dir && why.get(e.path) === "").map((e) => e.path));
   for (const [p, t] of files) if (t === null && !dirs.has(p)) drop(p);
   for (const p of dirs) if (!files.has(p)) keep(p, null);
   listing = found.entries;
   grey = new Map([...why].filter(([, w]) => w));
-  for (const p of binary) grey.set(p, "binary");
+  for (const [p, w] of odd) grey.set(p, w);
   draw();
   if (changed) check();
 }
@@ -196,12 +229,9 @@ async function check() {
 /** New and Examples: everything in ~/project goes, the files given take its place. */
 function replaceProject(list) {
   return serial(async () => {
-    if (shell && linked) {
-      const top = await shell.list().then((r) => r.entries.filter((e) => !e.path.includes("/")), () => []);
-      // a name the page does not handle (.env, "a b") is never given to rm: it stays, the terminal can remove it
-      for (const e of top) await shell.remove(e.path).catch(() => {});
-    }
-    files = new Map(); known.clear(); dirty.clear(); binary.clear();
+    if (shell && linked) await shell.clear();      // all of it, also names the page does not handle (.env, "a b.txt")
+    files = new Map(); known.clear(); dirty.clear(); odd.clear();
+    missing = false;
     await stored(store.clear());
     await Promise.all(list.map((f) => keep(f.path, f.text)));
     st.open = list.map((f) => f.path); st.cur = st.open[0];
@@ -250,6 +280,7 @@ function create(p, t) {
 }
 async function move(from, to) {
   if (shell && linked) {
+    await ensureFolder();
     if (dirty.has(from)) await writeOut(from);      // a new file is not in the Linux yet
     await shell.rename(from, to);
   }
@@ -290,8 +321,8 @@ $("tabs").addEventListener("click", async (e) => {
     const p = st.open[+close.dataset.close];
     if (!(await ask(`Delete ${p}? Its text is gone for good.`, "Delete file"))) return;
     serial(async () => {
-      if (shell && linked) await shell.remove(p);
-      known.delete(p); dirty.delete(p); binary.delete(p);
+      if (shell && linked) { await ensureFolder(); await shell.remove(p); }
+      known.delete(p); dirty.delete(p); odd.delete(p);
       drop(p); closeTab(p);
       listing = listing.filter((x) => x.path !== p); draw();
     });
@@ -394,12 +425,7 @@ $("src").addEventListener("input", () => {
   note = "";          // the visitor has moved on from what the last look said
   paint(); followCaret(); later();
 });
-// the tab may be going away: the store gets typed text at once, not after a look that may be running
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden || !store) return;
-  for (const p of dirty) if (typeof files.get(p) === "string") keep(p, files.get(p));
-  flush();
-});
+document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });      // the tab may be going away
 function typeText(t) {
   const ta = $("src");
   if (document.execCommand && document.execCommand("insertText", false, t)) return;      // keeps Ctrl+Z working
@@ -430,6 +456,8 @@ async function run() {
   if (!name) return setState("No script to run: give a file a name that ends in .sh", "err");
   try {
     await flush();
+    const stuck = dirty.has(name) ? name : [...dirty][0];      // Run never runs an older text than the tab's
+    if (stuck) return say(`Could not write ${stuck} into the Linux: not run`, "err");
     if ((await shell.run(name)).busy) { busy = true; return setState("The terminal is busy with a program. End it (Stop, or Ctrl+C in the terminal), then press Run again", "err"); }
     settle();
     term.focus();      // what the script asks for is typed there

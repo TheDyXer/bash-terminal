@@ -82,6 +82,24 @@ test("clear empties ~/project whatever the names in it, and leaves the folder", 
   await shell.remove("after.txt");
 });
 
+test("list: a part it cannot read makes it throw, not shrink; a missing folder says so; a folder made again has a new id", async () => {
+  const { id } = await shell.list();
+  await vm.exec("sh", ["-c", 'mkdir -p "$0/locked" && echo 1 > "$0/locked/in.txt" && chmod 000 "$0/locked"', PROJECT]);
+  try {
+    const e = await shell.list().then(() => null, (x) => x);
+    assert.ok(e && !e.missing && /Permission denied/.test(e.message), "an unreadable folder was listed: " + e);
+  } finally { await vm.exec("chmod", ["755", PROJECT + "/locked"]); }
+  assert.ok((await shell.list()).entries.some((x) => x.path === "locked/in.txt"));
+  await shell.remove("locked");
+  await vm.exec("sh", ["-c", 'mv "$0" "$0.away"', PROJECT]);
+  try {
+    await assert.rejects(shell.list(), (x) => x.missing === true);
+    await vm.exec("mkdir", [PROJECT]);
+    assert.notEqual((await shell.list()).id, id, "a folder made again has the old one's id");
+  } finally { await vm.exec("sh", ["-c", 'rmdir "$0" && mv "$0.away" "$0"', PROJECT]); }
+  assert.equal((await shell.list()).id, id);
+});
+
 test("rename, mkdir, remove", async () => {
   await shell.write("made.txt", "hi\n");
   await shell.mkdir("notes");

@@ -89,12 +89,13 @@ const SCENARIOS = {
       assert(mark[0] === "9" && /syntax error near unexpected token .done'/.test(mark[1]) && mark[2].startsWith("bugs.sh, line 9:"), "the mark is not bash's message for line 9: " + mark);
       await setCode(page, (await page.run(`document.getElementById("src").value`)).replace("while [ $count -gt 0 ]\n", "while [ $count -gt 0 ]; do\n"));
       await page.wait(`!document.querySelector(".ln.error") && document.getElementById("state").textContent.startsWith("Ready")`, 15000);
-      // the example's two files are both there, and the old project's file is gone
+      // the example's two files are both there, and everything of the project before is gone, names the page does not handle too
+      await type(page, "touch .env 'a b.txt'\r");
       await example(page, "lib");
       await sleep(900);
-      await type(page, "clear; ls ~/project\r");
+      await type(page, "clear; ls -A ~/project\r");
       await shows(page, "lib.sh  main.sh");
-      assert(!/bugs\.sh|script\.sh/.test((await page.run("T.screen()")).split("ls ~/project").pop()), "files of the project before are still in ~/project");
+      assert(!/bugs\.sh|script\.sh|\.env|a b\.txt/.test((await page.run("T.screen()")).split("ls -A ~/project").pop()), "files of the project before are still in ~/project");
       await click(page, "run");
       await shows(page, "the sum of 2 and 3 is 5");
       clean(page);
@@ -161,7 +162,7 @@ const SCENARIOS = {
     const s = await site(), page = await ready(s.url);
     try {
       await type(page, "echo hi > made.txt; mkdir lib; echo x > lib/a.sh; head -c 2000000 /dev/urandom > big.bin; printf 'a\\0b' > bin.dat\r");
-      await page.wait(`T.tree().some((e) => e.path === "made.txt")`, 8000);
+      await page.wait(`T.tree().some((e) => e.path === "made.txt") && T.tree().some((e) => e.path === "big.bin")`, 8000);
       const t = await page.run("JSON.stringify(T.tree())");
       const of = (p) => JSON.parse(t).find((e) => e.path === p);
       assert(of("lib").dir && of("lib/a.sh") && !of("made.txt").grey, "the tree does not show the folder as it is: " + t);
@@ -172,8 +173,10 @@ const SCENARIOS = {
       await page.run("location.reload()");
       await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
       await page.wait(`T.tree().some((e) => e.path === "lib/a.sh")`, 8000);
-      await type(page, "cat made.txt lib/a.sh; ls big.bin bin.dat\r");
-      await shows(page, "hi"); await shows(page, "No such file");      // the text files came back, the grey ones did not
+      // the text files came back, the grey ones did not
+      await type(page, `echo "[$(cat made.txt)|$(cat lib/a.sh)]"; ls big.bin; ls bin.dat\r`);
+      await shows(page, "[hi|x]");
+      await shows(page, "cannot access 'big.bin': No such file"); await shows(page, "cannot access 'bin.dat': No such file");
       clean(page);
     } finally { await page.close(); s.close(); }
   },
@@ -181,12 +184,53 @@ const SCENARIOS = {
   async clash() {
     const s = await site(), page = await ready(s.url);
     try {
+      // typing alone, nothing done in the terminal: no clash, also not after the page reads its own write once more
+      await setCode(page, "first\n"); await sleep(1000); await setCode(page, "second\n"); await sleep(4500);
+      assert(!(await state(page)).includes("changed in the terminal"), "typing alone was called a clash: " + await state(page));
       await page.run(`(() => { const ta = document.getElementById("src"); ta.value = "typed\\n"; ta.dispatchEvent(new Event("input")); T.hold(true); })()`);
       await type(page, "echo terminal > script.sh\r"); await sleep(2500);
       await page.run("T.hold(false)");
       await page.wait(`document.getElementById("state").textContent.includes("your text was kept")`, 8000);
       assert((await page.run(`document.getElementById("src").value`)) === "typed\n", "the typed text was replaced");
       await type(page, "cat script.sh\r"); await shows(page, "typed");
+    } finally { await page.close(); s.close(); }
+  },
+  // ~/project removed or moved in the terminal never means "these files were deleted"
+  async missing() {
+    const s = await site(), page = await ready(s.url);
+    const said = (t) => page.wait(`document.getElementById("state").textContent.includes(${JSON.stringify(t)})`, 8000);
+    // every file of the project is in the folder and in the tree
+    const whole = async (tag) => {
+      await type(page, `until [ -f ~/project/lib/a.sh ]; do sleep 0.3; done; echo "[${tag}:$(cat ~/project/notes.txt)|$(cat ~/project/lib/a.sh)|$(head -c 9 ~/project/script.sh)]"\r`);
+      await shows(page, `[${tag}:note-one|lib-two|#!/bin/ba]`);
+      await page.wait(`["script.sh", "notes.txt", "lib", "lib/a.sh"].every((p) => T.tree().some((e) => e.path === p))`, 8000);
+    };
+    try {
+      await type(page, "echo note-one > notes.txt; mkdir lib; echo lib-two > lib/a.sh; cd ~\r");
+      await page.wait(`T.tree().some((e) => e.path === "lib/a.sh")`, 8000);
+      // (a) removed, then one character typed in the editor
+      await type(page, "rm -rf ~/project\r");
+      await said("is missing in the terminal");
+      await setCode(page, (await page.run(`document.getElementById("src").value`)) + "#\n");
+      await said("your files were put back");
+      await whole("a");
+      // (b) removed and made again in one go, nothing typed
+      await type(page, "rm -rf ~/project; mkdir ~/project\r");
+      await whole("b");
+      // (c) moved away, a file changed there, moved back: that file is read, not overwritten with the page's old text
+      await page.run(`document.querySelector('#files [data-path="notes.txt"]').click()`);
+      await page.wait(`document.getElementById("src").value === "note-one\\n"`);
+      await type(page, "mv ~/project ~/p2\r");
+      await said("is missing in the terminal");
+      await type(page, "echo changed > ~/p2/notes.txt; mv ~/p2 ~/project\r");
+      await page.wait(`document.getElementById("src").value === "changed\\n"`, 8000);
+      await type(page, `echo "[c:$(cat ~/project/notes.txt)]"\r`); await shows(page, "[c:changed]");
+      // and all of it after a reload
+      await page.run("location.reload()");
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      await page.wait(`["script.sh", "notes.txt", "lib", "lib/a.sh"].every((p) => T.tree().some((e) => e.path === p))`, 8000);
+      await type(page, `echo "[r:$(cat notes.txt)|$(cat lib/a.sh)]"\r`); await shows(page, "[r:changed|lib-two]");
+      clean(page);
     } finally { await page.close(); s.close(); }
   },
   // a visitor of version 1 comes back
