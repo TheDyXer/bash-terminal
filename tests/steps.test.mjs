@@ -220,9 +220,86 @@ test("toProject: paths a script can make", () => {
   assert.equal(toProject("../project/t.sh", P), "t.sh");
   for (const out of ["a\tb.sh", "a\nb.sh", ".hidden.sh", "-x.sh", "", ".", "/home/user/projectx/a.sh",
     P, "a/b/c/d/e/f/g/h/i.sh", "lib/../../x.sh", "t.sh\n", "~/project/t.sh"]) assert.equal(toProject(out, P), null, JSON.stringify(out));
-  assert.equal(toProject("lib/", P), "lib");      // a folder's name passes; the page finds no file by it
+  assert.equal(toProject("lib/", P), null);      // a source that ends in / is a folder, never a file to open
   assert.equal(toProject("t.sh", "relative/dir"), null);         // a cwd that is not absolute says nothing
   assert.equal(toProject("t.sh", undefined), null);
   assert.equal(toProject(undefined, P), null);
   assert.equal(toProject("x".repeat(70) + ".sh", P), null);       // a part longer than okPath allows
+});
+
+// ---- fix round 1 ----
+
+test("History: the stop's own text counts; a 50 MB command alone trips the byte cap", () => {
+  const h = new History();
+  h.push({ line: 1, cmd: "echo" }, V({ a: "1" }));
+  h.push({ line: 2, cmd: "x".repeat(5e7), src: "t.sh", path: "t.sh" }, new Map([["a", { flags: "--", value: "1" }]]));
+  assert.equal(h.length, 1);                        // kept alone, as any single stop over the cap
+  assert.equal(h.dropped, 1);
+  assert.equal(h.at(0).stop.line, 2);
+});
+
+test("History: locals go in as the fourth argument, come back from at(), and count", () => {
+  const h = new History();
+  h.push({ line: 1 }, V({ a: "1" }), false, ["who", "n"]);
+  h.push({ line: 2 }, V({ a: "1" }));
+  assert.deepEqual(h.at(0).locals, ["who", "n"]);
+  assert.equal(h.at(1).locals, null);
+  h.push({ line: 3 }, V({ a: "1" }), false, ["x".repeat(HISTORY_BYTES)]);
+  assert.equal(h.length, 1);
+  assert.equal(h.at(0).locals[0].length, HISTORY_BYTES);
+  h.push({ line: 4 }, V({ a: "1" }), false, "not a list");
+  assert.equal(h.at(h.length - 1).locals, null);
+});
+
+test("History: each array element counts with an overhead, so a changing 10,000-element array keeps few stops", () => {
+  const h = new History();
+  for (let i = 0; i < 80; i++) {
+    const arr = Array.from({ length: 10000 }, (_, j) => [String(j), String(i + j)]);
+    h.push({ line: i }, new Map([["arr", { flags: "-a", value: arr }]]));
+  }
+  // by the text alone (about 210 KB a stop) about 80 stops would be kept; with 48 bytes an element about 24
+  assert.ok(h.length > 1 && h.length * 10000 * 48 <= HISTORY_BYTES, `kept ${h.length}`);
+  assert.equal(h.at(h.length - 1).vars.get("arr").value[0][1], "79");
+});
+
+test("History: a dropped stop's bytes leave the count; a modest history after a drop keeps all its stops", () => {
+  const h = new History(), huge = "h".repeat(HISTORY_BYTES * 0.6);
+  h.push({ line: 0 }, V({ s: huge + 0 }));
+  h.push({ line: 1 }, V({ s: huge + 1 }));
+  assert.equal(h.length, 1);
+  for (let i = 2; i < 12; i++) h.push({ line: i }, V({ s: String(i) }));
+  assert.equal(h.length, 11);
+  assert.equal(h.dropped, 1);
+});
+
+test("decide: a function's entry is passed on only one level deeper than the stop seen before it", () => {
+  const S = (o) => ({ sess: 1, pid: 2, line: 1, src: "t.sh", path: "t.sh", depth: 1, sub: 0, status: 0, cmd: "r", ...o });
+  const I = (from) => ({ sess: 1, mode: "s", from, bps: new Map() });
+  const caller = S({ line: 5 }), entry = S({ line: 1, depth: 2 });
+  assert.equal(decide(entry, caller, I(caller)), "s");                       // r() { r; }: entering r
+  assert.equal(decide(S({ line: 1, depth: 2 }), entry, I(caller)), null);   // r's first command, prev = the entry seen
+  assert.equal(decide(S({ depth: 3 }), caller, I(caller)), null);            // two deeper is no entry
+  const hi = S({ cmd: "echo hi" });
+  assert.equal(decide(S({ cmd: "echo hi", line: 2 }), hi, I(hi)), null);    // echo hi; echo hi: same pid, depth, text
+});
+
+test("reply: a mode that is not one of the five letters gives x", () => {
+  const bps = new Map([["t.sh", new Set([3, 11])]]);
+  for (const m of [undefined, null, "", "c\nx", "cc", "q", 1]) assert.equal(reply(m, bps), "x", JSON.stringify(m));
+});
+
+test("odd input gives each function's nothing value, never a throw", () => {
+  const s = { sess: 1, pid: 2, line: 3, src: "t.sh", path: "t.sh", depth: 1, sub: 0, status: 0, cmd: "x" };
+  assert.equal(bpLine(null, 1), null);
+  assert.equal(bpLine(undefined, 1), null);
+  assert.equal(decide(null, null, { sess: 1, mode: "s", from: null, bps: new Map() }), null);
+  assert.equal(decide(s, null, undefined), null);
+  assert.equal(decide(s, null, { sess: 1, mode: "c", from: null, bps: { "t.sh": [3] } }), "c");
+  assert.equal(decide(s, null, { sess: 1, mode: "c", from: null, bps: new Map([["t.sh", [3]]]) }), "c");
+  assert.equal(reply("c", { "t.sh": [3] }), "c");
+  assert.equal(reply("c", new Map([["t.sh", 3], ["u.sh", null], ["v.sh", new Set([4])]])), "c 4");
+  const h = new History();
+  assert.equal(h.push({ line: 1 }, null), 0);
+  assert.equal(h.push(null, V({ a: "1" })), 0);
+  assert.equal(h.length, 0);
 });
