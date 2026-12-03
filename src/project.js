@@ -24,10 +24,12 @@ export function isText(bytes) {
 export function kept(entries) {
   const out = new Map();
   for (const e of entries) out.set(e.path, !okPath(e.path) ? "name" : !e.dir && e.size > MAX_FILE ? "size" : "");
-  let all = 0;
+  // A cut-off, not a best fit: which files are kept never depends on the sizes of files after them.
+  let all = 0, full = false;
   const files = entries.filter((e) => !e.dir && out.get(e.path) === "").sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   for (const f of files) {
-    if (all + f.size > MAX_ALL) out.set(f.path, "full");
+    full ||= all + f.size > MAX_ALL;
+    if (full) out.set(f.path, "full");
     else all += f.size;
   }
   return out;
@@ -50,7 +52,8 @@ export function compare(listing, known, dirty) {
   return { read, gone, clash };
 }
 
-/** version 1's saved state (the parsed value of localStorage "bash.v1") -> { files: [{ path, text }], cur: path } or null */
+/** version 1's saved state (the parsed value of localStorage "bash.v1") -> { files: [{ path, text }], cur: path } or null
+ *  All or nothing, as version 1's own loader: it never showed a state with a bad name, and on null bash.v1 stays. */
 export function fromV1(saved) {
   const list = saved?.files;
   if (!Array.isArray(list) || !list.length) return null;

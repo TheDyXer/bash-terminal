@@ -32,6 +32,17 @@ test("kept: names, sizes, and 5 MB in all, in path order", () => {
   assert.deepEqual([...kept(many).values()], ["", "", "", "", "", "full", "full"]);      // five fit into MAX_ALL
 });
 
+test("kept: the first file in path order that does not fit, and every file after it, is full", () => {
+  const k = kept([                                                  // not in path order on purpose
+    { path: "c.txt", dir: false, size: 100 },
+    { path: "b.txt", dir: false, size: MAX_FILE },
+    ...[1, 2, 3, 4].map((i) => ({ path: `a${i}.txt`, dir: false, size: MAX_FILE })),
+    { path: "a5.txt", dir: false, size: MAX_FILE / 2 },           // 4.5 MB so far: b.txt does not fit
+  ]);
+  assert.deepEqual(Object.fromEntries(k), { "a1.txt": "", "a2.txt": "", "a3.txt": "", "a4.txt": "", "a5.txt": "",
+    "b.txt": "full", "c.txt": "full" });
+});
+
 test("compare: what to read, what is gone, what clashes", () => {
   const known = new Map([
     ["same.sh", { size: 5, mtime: 100, seen: 200 }],
@@ -57,5 +68,6 @@ test("compare: what to read, what is gone, what clashes", () => {
 test("fromV1: version 1's tabs become the project's files", () => {
   assert.deepEqual(fromV1({ files: [{ name: "script.sh", text: "echo 1\n" }, { name: "names.txt", text: "a\n" }], cur: 1, bottom: 300 }),
     { files: [{ path: "script.sh", text: "echo 1\n" }, { path: "names.txt", text: "a\n" }], cur: "names.txt" });
+  assert.equal(fromV1({ files: [{ name: "ok.sh", text: "" }, { name: "../x", text: "" }], cur: 0 }), null);
   for (const bad of [null, {}, { files: [] }, { files: [{ name: "../x", text: "" }] }, { files: [{ name: "a.sh" }] }, "x"]) assert.equal(fromV1(bad), null);
 });
