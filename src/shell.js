@@ -15,7 +15,11 @@ const parent = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/
 
 /** One line of list's stat: "directory|4096|1733220000|./lib", "regular file|6|1733220000|./lib/a.sh".
  *  "regular…" also covers "regular empty file". The name is the last field, so a "|" in it does no harm. */
-const LINE = /^(directory|regular[^|]*)\|(\d+)\|(\d+)\|\.\/(.+)$/;
+const LINE = /^(directory|regular[^|]*)\|(\d+)\|(\d+)\|\.\/(.+)$/s;      // s: a name with \r or U+2028 is listed too (rows split on \n only)
+function text(path, t) {
+  if (typeof t !== "string") throw new Error(`not text: ${path}`);
+  return t;
+}
 
 /** What `bash -n NAME` printed -> [{ line, msg }], one per line, the first message of each.
  *  "a.sh: line 3: syntax error near unexpected token `fi'" is followed by "a.sh: line 3: `fi'", the code itself. */
@@ -74,11 +78,11 @@ exit 0`, [PROJECT, "\n"]);
   }
 
   /** Writes the text, making the folders above it. -> { size, mtime } as the Linux has it afterwards */
-  async write(path, text) {
-    ok(path);
+  async write(path, t) {
+    ok(path); text(path, t);
     return this.#queued(async () => {
       const [size, mtime] = (await this.#sh('mkdir -p -- "$0/$1" && cd "$0" && cat > "$2" && stat -c "%s|%Y" -- "$2"',
-        [PROJECT, parent(path), path], text)).trim().split("|");
+        [PROJECT, parent(path), path], t)).trim().split("|");
       return { size: +size, mtime: +mtime };
     });
   }
@@ -89,12 +93,14 @@ exit 0`, [PROJECT, "\n"]);
     return this.#queued(() => this.#sh('cd "$0" && rm -rf -- "$1"', [PROJECT, path]));
   }
 
-  /** Makes the folders above `to`; throws when `to` exists (mv would put a file into a folder of that name). */
+  /** Makes the folders above `to`; throws when `to` exists (mv would put a file into a folder of that name).
+   *  Both checks come before the folders are made, so a rename that fails leaves nothing behind. */
   async rename(from, to) {
     ok(from); ok(to);
-    return this.#queued(() => this.#sh(`mkdir -p -- "$0/$1" && cd "$0" || exit 1
+    return this.#queued(() => this.#sh(`cd "$0" || exit 1
+if ! [ -e "$2" ] && ! [ -L "$2" ]; then echo "$2 is not there" >&2; exit 1; fi
 if [ -e "$3" ] || [ -L "$3" ]; then echo "$3 is there already" >&2; exit 1; fi
-mv -- "$2" "$3"`, [PROJECT, parent(to), from, to]));
+mkdir -p -- "$1" && mv -- "$2" "$3"`, [PROJECT, parent(to), from, to]));
   }
 
   async mkdir(path) {
@@ -104,7 +110,8 @@ mv -- "$2" "$3"`, [PROJECT, parent(to), from, to]));
 
   /** A fresh Linux gets the project: files: [{ path, text }] where text === null means a folder. Folders first. */
   async restore(files) {
-    const list = files.map((f) => ({ path: ok(f.path), text: f.text }));      // as they are now, not when the queue gets here
+    // checked and copied as they are now, not when the queue gets here
+    const list = files.map((f) => ({ path: ok(f.path), text: f.text === null ? null : text(f.path, f.text) }));
     return this.#queued(async () => {
       for (const f of list) if (f.text === null) await this.#sh('mkdir -p -- "$0/$1"', [PROJECT, f.path]);
       for (const f of list) if (f.text !== null) await this.#sh('mkdir -p -- "$0/$1" && cat > "$0/$2"', [PROJECT, parent(f.path), f.path], f.text);
@@ -114,7 +121,7 @@ mv -- "$2" "$3"`, [PROJECT, parent(to), from, to]));
   /** bash -n: what bash itself says is wrong with the file's syntax, without running it. */
   async check(path) {
     ok(path);
-    const r = await this.#vm.exec("bash", ["-n", path], { cwd: PROJECT });
+    const r = await this.#vm.exec("bash", ["-n", "--", path], { cwd: PROJECT });
     return parseSyntax(r.stderr, path);
   }
 

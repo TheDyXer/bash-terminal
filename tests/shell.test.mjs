@@ -43,13 +43,15 @@ test("write, list, read: folders are made, sizes and times come from the Linux",
 });
 
 test("list survives names the page does not handle, and never runs them as options", async () => {
-  await vm.exec("sh", ["-c", `cd "$0" && touch -- '-n' 'a b.txt' '.env' "$(printf 'x\\ny')" && echo hi > made.txt`, PROJECT]);
-  const paths = (await shell.list()).entries.map((e) => e.path);
-  for (const p of ["-n", "a b.txt", ".env", "made.txt"]) assert.ok(paths.includes(p), p);
-  assert.ok(paths.every((p) => !p.includes("\n")));
-  assert.ok(!paths.includes("x"));
-  for (const bad of ["-n", "a b.txt", ".env", "../x"]) await assert.rejects(shell.read(bad), /not a file name/);
-  await vm.exec("sh", ["-c", `cd "$0" && rm -f -- '-n' 'a b.txt' '.env' x*`, PROJECT]);
+  try {
+    await vm.exec("sh", ["-c", `cd "$0" && touch -- '-n' 'a b.txt' '.env' "$(printf 'x\\ny')" "$(printf 'c\\rr')" && echo hi > made.txt`, PROJECT]);
+    const paths = (await shell.list()).entries.map((e) => e.path);
+    for (const p of ["-n", "a b.txt", ".env", "made.txt", "c\rr"]) assert.ok(paths.includes(p), JSON.stringify(p));
+    assert.ok(!paths.includes("x"));
+    for (const bad of ["-n", "a b.txt", ".env", "../x"]) await assert.rejects(shell.read(bad), /not a file name/);
+  } finally {
+    await vm.exec("sh", ["-c", `cd "$0" && rm -f -- '-n' 'a b.txt' '.env' x* c*`, PROJECT]);
+  }
 });
 
 test("read gives bytes, so a file that is not text is seen as such", async () => {
@@ -58,13 +60,34 @@ test("read gives bytes, so a file that is not text is seen as such", async () =>
 });
 
 test("rename, mkdir, remove", async () => {
+  await shell.write("made.txt", "hi\n");
   await shell.mkdir("notes");
   await shell.write("old.txt", "1\n");
   await shell.rename("old.txt", "notes/new.txt");
-  await assert.rejects(shell.rename("made.txt", "notes/new.txt"));
+  await assert.rejects(shell.rename("made.txt", "notes/new.txt"), /there already/);
+  await assert.rejects(shell.rename("nope.txt", "newdir/x.txt"), /not there/);
   await shell.remove("notes");
   const paths = (await shell.list()).entries.map((e) => e.path);
   assert.ok(!paths.includes("notes") && !paths.includes("old.txt") && paths.includes("made.txt"));
+  assert.ok(!paths.includes("newdir"), "a rename that failed left its folder behind");
+});
+
+test("write and restore want text: nothing is written, nothing is emptied", async () => {
+  await shell.write("keep.txt", "mine\n");
+  await assert.rejects(shell.write("keep.txt", undefined), /not text: keep\.txt/);
+  await assert.rejects(shell.restore([{ path: "keep.txt", text: "" }, { path: "other.txt", text: 5 }]), /not text: other\.txt/);
+  assert.equal(new TextDecoder().decode(await shell.read("keep.txt")), "mine\n");
+  await shell.remove("keep.txt");
+});
+
+test("a write that fails does not stop the one queued behind it", async () => {
+  await shell.write("plain", "a file, not a folder\n");
+  const [bad, good] = await Promise.allSettled([shell.write("plain/x.txt", "1\n"), shell.write("after.txt", "2\n")]);
+  assert.equal(bad.status, "rejected");
+  assert.equal(good.status, "fulfilled");
+  assert.equal(new TextDecoder().decode(await shell.read("after.txt")), "2\n");
+  await shell.remove("plain");
+  await shell.remove("after.txt");
 });
 
 test("restore: a fresh folder gets folders and files", async () => {
