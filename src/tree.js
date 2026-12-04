@@ -8,7 +8,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 /** A name as the page shows it: control and format characters (U+202E, U+2028 ...) as U+FFFD. Display only. */
 export const shown = (s) => String(s).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "\uFFFD");
 const up = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
-export const NAME_RULE = "A file name has letters, digits, dots, - and _ and no spaces: backup.sh, names.txt";
+export const NAME_RULE = "A file name has only English letters, digits and . _ -, and does not start with . or -: backup.sh, names.txt";
 export const SLASH_RULE = "A name has no /: New file and New folder make it in the chosen folder";
 /** -> "" when the page can keep the path, else the sentence of the rule it breaks */
 export function whyNot(path) {

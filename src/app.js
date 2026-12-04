@@ -141,10 +141,11 @@ async function writeOut(path) {
  *  onlyNew: what is there by then stays (shell.restore); a file left alone keeps the known it had, so the next look
  *  reads it like any file the terminal changed (or calls it a clash when typed in). -> { found: the listing after, wrote } */
 async function restore(list, onlyNew = false) {
-  const wrote = new Set(await shell.restore(list, onlyNew)), found = await shell.list();
-  for (const e of found.entries) if (!e.dir && wrote.has(e.path)) known.set(e.path, { size: e.size, mtime: e.mtime, seen: found.now });
+  const done = await shell.restore(list, onlyNew), found = await shell.list();
+  // what each write left, not what the list saw: the terminal may change a file in between, and that is a change
+  for (const w of done) known.set(w.path, { size: w.size, mtime: w.mtime, seen: w.mtime });
   folder = found.id;
-  return { found, wrote };
+  return { found, wrote: new Set(done.map((w) => w.path)) };
 }
 /** ~/project went missing in the terminal (removed, moved away, made again): that never means "these files were
  *  deleted". What the page has and the folder lacks goes back, with the page's text; what is listed is left to the
@@ -331,7 +332,7 @@ function newItem(dir, kind) {
   let n = kind === "dir" ? 1 : 2;
   while (files.has(at(n)) || listing.some((e) => e.path === at(n))) n++;
   const p = at(n);
-  if (!okPath(p)) { refuse(`Nothing can be made in ${dir} here: use the terminal`); return ""; }
+  if (!okPath(p)) { refuse(`Nothing can be made in ${shown(dir)} here: use the terminal`); return ""; }
   if (kind === "file") { create(p, "#!/bin/bash\n\n"); return p; }
   made.add(p); keep(p, null);
   listing = [...listing, { path: p, dir: true }];
@@ -351,6 +352,7 @@ function newItem(dir, kind) {
 function renamePath(from, to) {
   return serial(async () => {
     if (to === from) return false;
+    if (to.slice(0, to.lastIndexOf("/") + 1) !== from.slice(0, from.lastIndexOf("/") + 1)) return refuse(SLASH_RULE);      // a rename never moves it to another folder
     const bad = whyNot(to) || [...files.keys()].filter((p) => under(p, from)).map((p) => whyNot(moved(p, from, to))).find(Boolean);
     if (bad) return refuse(bad);
     if (files.has(to) || listing.some((e) => e.path === to)) return refuse(`There already is a file called ${to}`);

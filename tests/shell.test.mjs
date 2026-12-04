@@ -144,7 +144,7 @@ test("restore that only adds: what is there stays as it is, what is missing is w
     { path: "there.txt", text: "page\n" }, { path: "dir.txt", text: "page\n" }, { path: "link.txt", text: "page\n" },
     { path: "afile", text: null }, { path: "new.txt", text: "page\n" }, { path: "sub/n.txt", text: "n\n" },
   ], true);
-  assert.deepEqual(wrote, ["new.txt", "sub/n.txt"], "the paths written are not the missing files alone");
+  assert.deepEqual(wrote.map((w) => w.path), ["new.txt", "sub/n.txt"], "the paths written are not the missing files alone");
   const read = async (p) => new TextDecoder().decode(await shell.read(p));
   assert.equal(await read("there.txt"), "theirs\n", "a file that was there was overwritten");
   assert.equal(await read("new.txt"), "page\n");
@@ -154,8 +154,20 @@ test("restore that only adds: what is there stays as it is, what is missing is w
   assert.ok(entries.find((e) => e.path === "dir.txt").dir, "a folder in the way was touched");
   assert.equal((await vm.exec("readlink", ["link.txt"], { cwd: PROJECT })).stdout.trim(), "nowhere", "a link in the way was touched");
   // without the second argument it overwrites, as before
-  assert.deepEqual(await shell.restore([{ path: "there.txt", text: "page\n" }]), ["there.txt"]);
+  assert.deepEqual((await shell.restore([{ path: "there.txt", text: "page\n" }])).map((w) => w.path), ["there.txt"]);
   assert.equal(await read("there.txt"), "page\n");
+});
+
+test("restore says what each write left, from the Linux right after it, as write does", async () => {
+  await vm.exec("sh", ["-c", 'rm -rf "$0" && mkdir -p "$0"', PROJECT]);
+  const before = +(await vm.exec("date", ["+%s"])).stdout.trim();
+  const wrote = await shell.restore([{ path: "d", text: null }, { path: "a.txt", text: "abc\n" }, { path: "lib/b.sh", text: "ő\n" }]);
+  assert.deepEqual(wrote.map((w) => [w.path, w.size]), [["a.txt", 4], ["lib/b.sh", 3]], "not the files written with their sizes in bytes");
+  const { entries } = await shell.list();
+  for (const w of wrote) {
+    assert.ok(Number.isInteger(w.mtime) && w.mtime >= before - 1, "no time of the write: " + JSON.stringify(w));
+    assert.equal(w.mtime, entries.find((e) => e.path === w.path).mtime);
+  }
 });
 
 test("check: bash names the line of a syntax error, and nothing in good code", async () => {

@@ -122,7 +122,8 @@ mkdir -p -- "$1" && mv -- "$2" "$3"`, [PROJECT, parent(to), from, to]));
 
   /** A fresh Linux gets the project: files: [{ path, text }] where text === null means a folder. Folders first.
    *  onlyNew: a path that is there when its own write runs (a file, a folder, a link) is left as it is, never
-   *  truncated: the terminal may be filling the folder at the same time (a put-back). -> [path] of the files written */
+   *  truncated: the terminal may be filling the folder at the same time (a put-back).
+   *  -> [{ path, size, mtime }] of the files written, as the Linux had each right after its write (as write() says) */
   async restore(files, onlyNew = false) {
     // checked and copied as they are now, not when the queue gets here
     const list = files.map((f) => ({ path: ok(f.path), text: f.text === null ? null : text(f.path, f.text) }));
@@ -133,7 +134,10 @@ mkdir -p -- "$1" && mv -- "$2" "$3"`, [PROJECT, parent(to), from, to]));
       const wrote = [];
       for (const f of list) if (f.text === null) await this.#sh(`${free(1)}mkdir -p -- "$0/$1"`, [PROJECT, f.path]);
       for (const f of list) {
-        if (f.text !== null && (await this.#sh(`mkdir -p -- "$0/$1" && { ${free(2)}{ ${write} && echo w; }; }`, [PROJECT, parent(f.path), f.path], f.text)) === "w\n") wrote.push(f.path);
+        if (f.text === null) continue;
+        const said = await this.#sh(`mkdir -p -- "$0/$1" && { ${free(2)}{ ${write} && echo w && stat -c "%s|%Y" -- "$0/$2"; }; }`, [PROJECT, parent(f.path), f.path], f.text);
+        const [w, size, mtime] = said.trim().split(/\n|\|/);
+        if (w === "w") wrote.push({ path: f.path, size: +size, mtime: +mtime });
       }
       return wrote;
     });

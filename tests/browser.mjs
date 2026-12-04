@@ -74,9 +74,10 @@ const SCENARIOS = {
     const s = await site(), page = await ready(s.url);
     try {
       await setCode(page, "echo one-$((40 + 2))\n");
-      await sleep(900);
-      await type(page, "cat script.sh; ls\r");
+      // the write is in once the file has it; Run only when the shell is back at its prompt (while ls runs it is busy, and types nothing)
+      await type(page, "until grep -q one- script.sh; do sleep 0.2; done; cat script.sh; ls\r");
       await shows(page, "echo one-$((40 + 2))");
+      await page.wait("T.screen().endsWith('⇒')", 10000);
       await click(page, "run");
       await shows(page, "one-42");
       await example(page, "bug");
@@ -338,7 +339,7 @@ const SCENARIOS = {
       await type(page, "ls lib\r"); await shows(page, "a.sh");
       await page.run(`document.querySelector('#files [data-path="lib/a.sh"]').focus()`);
       await key("F2"); await name("b c.sh");
-      assert((await state(page)).startsWith("A file name has letters"), "a name with a space was taken");
+      assert((await state(page)).startsWith("A file name has only English letters"), "a name with a space was taken");
       await key("F2"); await name("b.sh");
       await page.wait(`T.tree().some((e) => e.path === "lib/b.sh")`, 8000);
       await key("ArrowLeft"); await key("Delete");
@@ -453,6 +454,14 @@ const SCENARIOS = {
         }
       }
       await type(page, `echo "[odd:$(ls x* q* r* | wc -l)]"\r`); await shows(page, "[odd:3]");
+      // a grey folder chosen, New file: the line that refuses names the folder made safe
+      const RTLDIR = "f‮d";
+      await type(page, `mkdir "$(printf 'f\\342\\200\\256d')"; echo dir-$((4 + 4))\r`); await shows(page, "dir-8");
+      await page.wait(`T.tree().some((e) => e.path === ${JSON.stringify(RTLDIR)} && e.dir)`, 8000);
+      // chosen as a visitor's click chooses it (this headless window has no focus, so .focus() alone fires no focusin)
+      await page.run(`${row(RTLDIR)}.focus(); ${row(RTLDIR)}.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); document.getElementById("state").textContent = ""`);
+      await click(page, "new-file");
+      assert(await page.run(`(() => { const t = document.getElementById("state").textContent; return t.startsWith("Nothing can be made in") && t.includes("\\ufffd") && !t.includes("\\u202e"); })()`), "New file in an odd folder said: " + await state(page));
       // (a)
       await page.run(`${row("a/b/f.sh")}.click()`);
       await page.wait(`document.getElementById("src").value === "x\\n"`);
@@ -464,6 +473,12 @@ const SCENARIOS = {
       assert((await page.run(`document.getElementById("src").value`)) === "typed\n", "the typed text left the editor");
       await page.run("T.hold(false)");
       await type(page, `echo "[a:$(cat c/b/f.sh)]"\r`); await shows(page, "[a:typed]");
+      // and after a reload: the renamed folder with the typed text, the old one gone
+      await page.run("location.reload()");
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      await page.wait(`T.tree().some((e) => e.path === "c/b/f.sh") && T.looks >= 1`, 8000);
+      assert(!(await has("a")) && !(await has("a/b/f.sh")), "the folder's old name is back after a reload");
+      await type(page, `echo "[ra:$(cat c/b/f.sh)]"; ls -d a\r`); await shows(page, "[ra:typed]"); await shows(page, "cannot access 'a': No such file");
       // (n), (d)
       await focus("c/b/g.sh"); await key("F2"); await name("sub/x.sh");
       assert((await state(page)).startsWith("A name has no /"), "a name with a / was not refused with its rule: " + await state(page));
@@ -472,6 +487,16 @@ const SCENARIOS = {
       await focus("c/b/g.sh"); await key("F2"); await name("zzz.sh", "Escape");
       await page.wait(`T.looks >= ${(await page.run("T.looks")) + 1}`, 8000);
       assert((await has("c/b/g.sh")) && !(await has("c/b/zzz.sh")), "Escape did not keep the old name");
+      // the window loses the focus while a name is asked: the half-typed name waits; back in the window, leaving the field takes it
+      await focus("plain.txt"); await key("F2");
+      await page.run(`(() => { const i = document.querySelector("#files input"); i.value = "p2.txt"; document.hasFocus = () => false; i.dispatchEvent(new Event("blur")); })()`);
+      await sleep(300);
+      assert(await page.run(`document.querySelector("#files input")?.value === "p2.txt"`) && (await has("plain.txt")) && !(await has("p2.txt")), "a blur while the window had no focus took the name");
+      // (this headless window never has the focus: hasFocus says yes by hand)
+      await page.run(`(() => { document.hasFocus = () => true; document.querySelector("#files input").dispatchEvent(new Event("blur")); delete document.hasFocus; })()`);
+      await page.wait(`T.tree().some((e) => e.path === "p2.txt") && !T.tree().some((e) => e.path === "plain.txt")`, 8000);
+      await focus("p2.txt"); await key("F2"); await name("plain.txt");
+      await page.wait(`T.tree().some((e) => e.path === "plain.txt")`, 8000);
       // (e) the Linux refuses: the page's records stay as they were
       await page.run(`${row("c/b/g.sh")}.click()`);
       await page.wait(`document.getElementById("src").value === "y\\n"`);
@@ -492,6 +517,11 @@ const SCENARIOS = {
       await page.run(`(() => { const i = document.querySelector("#tabs .rn"); i.value = "g2.sh"; i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
       await page.wait(`T.tree().some((e) => e.path === "c/b/g2.sh")`, 8000);
       assert((await active()) === "tab c/b/g2.sh", "after a tab's rename the keyboard is on " + await active());
+      // the one rename refuses another folder, whoever asks it
+      await page.run(`document.querySelector("#tabs .on").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
+      await page.run(`(() => { const i = document.querySelector("#tabs .rn"); i.value = "sub/x.sh"; i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
+      await page.wait(`document.getElementById("state").textContent.startsWith("A name has no /")`, 8000).catch(async () => { throw new Error("a tab's rename to sub/x.sh said: " + await state(page)); });
+      assert((await has("c/b/g2.sh")) && !(await has("c/b/sub/x.sh")) && !(await has("c/b/sub")), "a tab's rename moved the file into another folder");
       await page.run(`document.querySelector('#tabs .on .tx').focus(); document.querySelector('#tabs .on .tx').click()`);
       assert((await active()).startsWith("tab "), "after a tab's × the keyboard is on " + await active());
       // (b) the question opens on Cancel; Enter there deletes nothing
@@ -518,7 +548,11 @@ const SCENARIOS = {
       await focus("plain.txt"); await key("Backspace");
       assert(!(await page.run(`document.getElementById("ask").open`)), "a plain Backspace asked to delete");
       await key("Backspace", { metaKey: true });
-      await page.wait(`document.getElementById("ask").open`); await click(page, "ask-yes");
+      await page.wait(`document.getElementById("ask").open`);
+      // the question by keyboard: Shift+Tab from Cancel to the yes, then Enter
+      for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 });
+      assert((await page.run("document.activeElement.id")) === "ask-yes", "Shift+Tab on the question is not on its yes: " + await active());
+      await enter();
       await page.wait(`!T.tree().some((e) => e.path === "plain.txt")`, 8000);
       await page.run("location.reload()");
       await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
