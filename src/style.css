@@ -155,7 +155,9 @@ dialog::backdrop { background: rgba(28, 32, 48, .45); }
 dialog h2 { margin: 0 0 10px; font: 800 20px/1.2 var(--disp); letter-spacing: -.01em; }
 dialog h2:focus { outline: none; }      /* Help opens on its title (so at its top): a heading, not a control */
 dialog h3 { margin: 14px 0 2px; font: 600 14px/1.3 var(--ui); }
-dialog ol { margin: 0; padding-left: 20px; }
+dialog ol, dialog ul { margin: 0; padding-left: 20px; }
+dialog ul + p { margin-top: 8px; }
+#installs code span { white-space: nowrap; }
 dialog li { margin: 4px 0; }
 dialog p { margin: 0; }
 dialog p + p { margin-top: 8px; }

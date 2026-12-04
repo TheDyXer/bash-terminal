@@ -1,7 +1,9 @@
 # bash.colombus.fun
 
-Write bash scripts and run them in a real Linux terminal, in the browser. Debian 13 and the real bash run inside the
-tab on [unkernel](https://github.com/pithings/unkernel) (the Linux kernel as WebAssembly). The page shows the folder
+Write bash scripts and run them in a real Linux terminal, in the browser. A real Linux and the real bash run inside the
+tab on [unkernel](https://github.com/pithings/unkernel) (the Linux kernel as WebAssembly): Debian (the default),
+Ubuntu, Fedora, Arch Linux ARM or Alpine, as the visitor picks in the band. A switch starts the other Linux with the
+project's text files in it. The page shows the folder
 `~/project` of that Linux as a file tree, an editor for its files, a Run key and a terminal
 ([xterm.js](https://github.com/xtermjs/xterm.js)). The text files of `~/project` (up to 1 MB each, 5 MB in all) are
 kept in the browser, so they are back after a reload; everything else in the Linux lives as long as the tab. Two looks:
@@ -14,13 +16,17 @@ Live: https://bash.colombus.fun/ · Source: https://github.com/TheDyXer/bash-ter
 
 ```
 npm install --ignore-scripts
-npm run images           # out/ID.erofs of every distro in src/distros.js, built by image/build.mjs in an unkernel guest (on Windows: needs WSL with Ubuntu)
+npm run images           # out/ID.erofs of every distro in src/distros.js, built by image/build.mjs in an unkernel guest: all five in about 10 minutes; needs the internet, and on Windows WSL with Ubuntu
 npm run test:distros     # the go/no-go of each image (needs the internet); a pass notes in out/ID.json what a first start fetches and the image's SHA-256, a failed run takes the pass away
 npm run build            # dist/site, with every distro's image (only images that passed the go/no-go)
 npm test                 # Node: the guest side and every example on the real image, and the relay's limits
 npm run test:browser     # headless Chrome on the built site; BASH_URL=https://bash.colombus.fun/ for the live one
 node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 ```
+
+After an image is rebuilt, the order is `npm run images`, then `npm run test:distros` (it writes the record the site
+build needs), then `node build.mjs`. **When unkernel is updated, run `npm run images` and `npm run test:distros` before
+anything else.**
 
 ## What is where
 
@@ -42,9 +48,15 @@ node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 | `build.mjs` | `dist/site`, with versions in the paths of everything that may be cached for good |
 | `image/build.mjs` | The disk images (`npm run images`): each distro's recipe in `image/recipes.mjs`, run inside an unkernel guest |
 
-## The image
+## The images
 
-`image/build.mjs` makes `out/ID.erofs` from unkernel's own image (Debian 13 plus `tree`; Alpine 3.24 plus bash, tree
+How an image is made, in short: a stock unkernel guest is the sandbox. Inside it, `image/build.mjs` unpacks the
+distro's official ARM64 root file system, installs with the distro's own package manager in a `chroot`, adds the few
+files unkernel needs, and writes a tar with the files a start reads first at its front. `mkfs.erofs` (in WSL on
+Windows) packs the tar into an image. One counted boot of the image writes unkernel's header, which says how much of
+the image's front a start needs, so a visitor's first start fetches only that front.
+
+In more detail: `image/build.mjs` makes `out/ID.erofs` from unkernel's own image (Debian 13 plus `tree`; Alpine 3.24 plus bash, tree
 and curl) or from the distro's own base (Ubuntu 26.04 LTS's `ubuntu-base`, plus sudo, tree, curl and unkernel's
 files; Fedora 45's container base, plus sudo, tree, ps, less, which, ncurses, diff, hostname, su and unkernel's
 files; Arch Linux ARM's tarball brought up to the build day by `pacman -Syu`, plus sudo, tree, curl, less, which,
@@ -57,6 +69,28 @@ rebuild is not byte-for-byte the same image. `image/packages/ID.txt` lists the p
 built last, which is the one published. `image/rootfs/` (unkernel's files, laid into the images) is GPL-2.0-or-later,
 text in `image/rootfs/LICENSE`; `image/mkfs/` (unkernel's patch to mkfs.erofs and the script that builds it) is
 GPL-2.0-or-later, text in `image/mkfs/LICENSE`. Everything else in the repository is MIT (`LICENSE`).
+
+Arch's and Fedora's images age with their mirrors: rebuild them about every three months and before a release. A
+build deletes a download that no longer matches its pin, so keep a copy of the pinned Arch tarball outside `out/dl/`.
+
+### The go/no-go of each image
+
+`npm run test:distros` boots each image at 512 MiB and passes it only when it reaches the prompt within 60 s, fetches
+at most 12 MiB up to "ready" (or the whole image when it is 16 MiB or less), runs every example, gets 200 from
+`curl https://example.com/` through the relay, and runs the distro's install line from `src/distros.js` through the
+relay within 240 s. A distro that fails is taken out of `DISTROS`, and its reason goes under "Not offered". The last
+run of all five (2026-12-04, this repository's relay on the build PC):
+
+| | Debian | Ubuntu | Fedora | Arch Linux ARM | Alpine |
+| --- | --- | --- | --- | --- | --- |
+| image | 74.4 MiB | 35.7 MiB | 61.7 MiB | 146.0 MiB | 6.9 MiB |
+| download up to "ready" | 6.3 MiB | 10.3 MiB | 7.4 MiB | 8.0 MiB | 7.1 MiB |
+| install line, through the relay | 4.6 s | 51.3 s | 87.6 s | 15.2 s | 1.2 s |
+| result | pass | pass | pass | pass | pass |
+
+### Not offered
+
+None: all five passed.
 
 ### Before a pin changes: the signature
 
@@ -158,6 +192,7 @@ Linux has no internet.
 
 ## Not built (on purpose, so far)
 
-A debugger (step, breakpoints, variables: bash's DEBUG trap), nano, man pages and shellcheck in the image (today:
-`sudo apt install`), a disk that survives a reload (only the text files of `~/project` do), autocomplete, a formatter
-(shfmt), colours for here-documents, a project per browser tab (a second tab's changes are not kept).
+A debugger (step, breakpoints, variables: bash's DEBUG trap), nano, man pages and shellcheck in the images (today:
+each distro's install line in Help), a disk that survives a reload (only the text files of `~/project` do), installed
+programs that survive a reload or a switch, more distros, autocomplete, a formatter (shfmt), colours for
+here-documents, a project per browser tab (a second tab's changes are not kept).

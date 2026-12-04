@@ -834,6 +834,15 @@ document.addEventListener("pointerdown", (e) => { if ($("files").classList.conta
 document.addEventListener("focusin", (e) => { if ($("files").classList.contains("open") && !e.target.closest("#files, dialog")) drawer(false); });
 
 // ---------- help, messages ----------
+// Help's install lines are the ones the go/no-go test runs: "Name, pm: <code>install</code>"
+$("installs").append(...DISTROS.map((d) => {
+  const li = document.createElement("li"), name = document.createElement("b"), code = document.createElement("code");
+  name.textContent = d.name;
+  // a word per span that does not wrap: a narrow window breaks between words, never inside "--noconfirm"
+  code.append(...d.install.split(" ").flatMap((w, i) => { const s = document.createElement("span"); s.textContent = w; return i ? [" ", s] : [s]; }));
+  li.append(name, `, ${d.pm}: `, code);
+  return li;
+}));
 $("help-btn").addEventListener("click", () => $("help").showModal());
 // Settings: a choice applies at the click; closed (Close, Escape), the keyboard is back on its button
 $("settings-btn").addEventListener("click", () => {

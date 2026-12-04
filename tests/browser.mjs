@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "../tools/serve.mjs";
 import { openPage } from "../tools/chrome.mjs";
 import { createRelay } from "../proxy/server.mjs";
+import { DISTROS } from "../src/distros.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const LIVE = process.env.BASH_URL || "";
@@ -26,7 +27,7 @@ async function site(relay = true, mounts = {}) {
   if (relay) server.on("upgrade", createRelay({ origins: [url.slice(0, -1)], log: () => {} }).upgrade);
   return { url, sent, close() { server.closeAllConnections(); server.close(); } };
 }
-/** The page, with the Linux up and its prompt in the terminal (the image's prompt is "~/project ⇒"). */
+/** The page, with the Linux up and its prompt in the terminal (every image's prompt is "~/project ⇒"). */
 async function ready(url, size) {
   const page = await openPage(url, size);
   await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
@@ -1142,6 +1143,11 @@ const SCENARIOS = {
       const said = () => page.run("window.said.join(' | ')");
       // the service worker's store of images no longer grows (two looks half a second apart agree)
       const settled = `caches.open("bash-image-v1").then(async (c) => { const n = (await c.keys()).length; await new Promise((ok) => setTimeout(ok, 500)); return n > 0 && n === (await c.keys()).length; })`;
+      // Help shows each distro's install line, the one the go/no-go test runs
+      await click(page, "help-btn");
+      const help = await page.run(`document.getElementById("help").innerText`);
+      for (const d of DISTROS) assert(help.includes(d.install), `Help does not show ${d.name}'s install line: ${d.install}`);
+      await page.run(`document.getElementById("help").close()`);
       for (const id of ["ubuntu", "fedora", "arch", "alpine", "debian"]) {
         const t0 = Date.now(), name = { ubuntu: "Ubuntu", fedora: "Fedora", arch: "Arch", alpine: "Alpine", debian: "Debian" }[id];
         if (id === "alpine") await page.run(`caches.open("bash-image-v1").then((c) => Promise.all([c.put("${OLD}", new Response("old")), c.put("${OLD}?chunk=0", new Response("old"))]))`);
