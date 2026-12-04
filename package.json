@@ -2,7 +2,7 @@
   "name": "bash-terminal",
   "private": true,
   "type": "module",
-  "description": "bash.colombus.fun: real bash on Debian in the browser (unkernel), with an editor and a terminal",
+  "description": "bash.colombus.fun: real bash in the browser (unkernel) on Debian, Ubuntu, Fedora, Arch or Alpine, with an editor and a terminal",
   "scripts": {
     "build": "node build.mjs",
     "images": "node image/build.mjs",

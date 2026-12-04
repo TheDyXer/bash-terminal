@@ -1143,10 +1143,11 @@ const SCENARIOS = {
       const said = () => page.run("window.said.join(' | ')");
       // the service worker's store of images no longer grows (two looks half a second apart agree)
       const settled = `caches.open("bash-image-v1").then(async (c) => { const n = (await c.keys()).length; await new Promise((ok) => setTimeout(ok, 500)); return n > 0 && n === (await c.keys()).length; })`;
-      // Help shows each distro's install line, the one the go/no-go test runs
+      // Help shows each distro's install line, the one the go/no-go test runs, as one list item per distro
       await click(page, "help-btn");
-      const help = await page.run(`document.getElementById("help").innerText`);
-      for (const d of DISTROS) assert(help.includes(d.install), `Help does not show ${d.name}'s install line: ${d.install}`);
+      const items = await page.run(`[...document.querySelectorAll("#installs li")].map((li) => li.innerText)`);
+      assert(items.length === DISTROS.length, `Help lists ${items.length} install lines, not ${DISTROS.length}: ${items.join(" | ")}`);
+      for (const d of DISTROS) assert(items.includes(`${d.name}, ${d.pm}: ${d.install}`), `Help does not show ${d.name}'s install line "${d.name}, ${d.pm}: ${d.install}"; it shows: ${items.join(" | ")}`);
       await page.run(`document.getElementById("help").close()`);
       for (const id of ["ubuntu", "fedora", "arch", "alpine", "debian"]) {
         const t0 = Date.now(), name = { ubuntu: "Ubuntu", fedora: "Fedora", arch: "Arch", alpine: "Alpine", debian: "Debian" }[id];

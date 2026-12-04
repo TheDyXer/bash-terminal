@@ -51,17 +51,19 @@ anything else.**
 ## The images
 
 How an image is made, in short: a stock unkernel guest is the sandbox. Inside it, `image/build.mjs` unpacks the
-distro's official ARM64 root file system, installs with the distro's own package manager in a `chroot`, adds the few
-files unkernel needs, and writes a tar with the files a start reads first at its front. `mkfs.erofs` (in WSL on
-Windows) packs the tar into an image. One counted boot of the image writes unkernel's header, which says how much of
-the image's front a start needs, so a visitor's first start fetches only that front.
+distro's ARM64 base (unkernel's own image for Debian and Alpine), installs with the distro's own package manager in a
+`chroot`, adds the few files unkernel needs (unkernel's own images have them already), and writes a tar with the
+files a start reads first at its front. `mkfs.erofs` (in WSL on Windows) packs the tar into an image. One counted
+boot of the image writes unkernel's header, which says how much of the image's front a start needs, so a visitor's
+first start fetches only that front.
 
-In more detail: `image/build.mjs` makes `out/ID.erofs` from unkernel's own image (Debian 13 plus `tree`; Alpine 3.24 plus bash, tree
-and curl) or from the distro's own base (Ubuntu 26.04 LTS's `ubuntu-base`, plus sudo, tree, curl and unkernel's
-files; Fedora 45's container base, plus sudo, tree, ps, less, which, ncurses, diff, hostname, su and unkernel's
-files; Arch Linux ARM's tarball brought up to the build day by `pacman -Syu`, plus sudo, tree, curl, less, which,
-hostname and unkernel's files): the distro's package manager installs into the tree inside an unkernel guest, so nothing it
-downloads runs on the build machine. On Windows the guest's folders have no `O_NOFOLLOW`: the build relies on the
+In more detail: `image/build.mjs` makes `out/ID.erofs` from unkernel's own image (Debian 13 plus the package `tree`;
+Alpine 3.24 plus `bash`, `tree` and `curl`) or from the distro's own base plus unkernel's files (Ubuntu 26.04 LTS's
+`ubuntu-base`, plus `sudo`, `tree`, `curl`, `ca-certificates`, `procps` and `less`; Fedora 45's container base, plus
+`sudo`, `tree`, `procps-ng`, `less`, `which`, `ncurses`, `diffutils`, `hostname` and `util-linux`; Arch Linux ARM's
+tarball brought up to the build day by `pacman -Syu`, plus `sudo`, `tree`, `curl`, `less`, `which` and `inetutils`):
+the distro's package manager installs into the tree inside an unkernel guest, so nothing it downloads runs on the
+build machine. On Windows the guest's folders have no `O_NOFOLLOW`: the build relies on the
 building user being unable to make symbolic links (Windows' default), so do not build with Developer Mode on or as an
 administrator. Every download is pinned by its SHA-256 in `image/recipes.mjs`, but the packages are not: they come
 from the distro's archive on the build day, checked by its signing keys (which come with the pinned base), so a
