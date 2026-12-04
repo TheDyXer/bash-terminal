@@ -2,7 +2,7 @@
 // What is asked of the Linux is in shell.js, the rules of the folder in project.js; this file is the DOM around them.
 import { EXAMPLES } from "./examples.js";
 import { Shell, isScript } from "./shell.js";
-import { kept, compare, isText, fromV1, okPath, MAX_FILE } from "./project.js";
+import { kept, compare, isText, fromV1, intoFromV1, okPath, MAX_FILE } from "./project.js";
 import { openStore } from "./store.js";
 import { createTree, whyNot, shown, SLASH_RULE } from "./tree.js";
 import { XTERM, XTERM_FIT } from "./build.js";
@@ -18,6 +18,7 @@ const PUT_BACK = "~/project was missing in the terminal: your files were put bac
 const UNREADABLE = "~/project cannot be read in the terminal: your files here were kept";
 const PUT_BACK_FAILED = "Could not put your files back into ~/project:";
 const FROM_V1 = "Text from a tab of the old version is in the folder from-v1";
+const FROM_V1_LEFT = "Some text from a tab of the old version did not fit here and was left where it was";
 const clashed = (path) => `${path} changed in the terminal while you typed: your text was kept`;
 const WHY = { size: "larger than 1 MB", binary: "not a text file", name: "its name has characters the page does not handle", full: "the project is over 5 MB" };
 const notKept = (path, why) => `${shown(path)} is not kept and cannot be opened here: use the terminal (${WHY[why]})`;
@@ -107,7 +108,7 @@ async function loadProject() {
   }
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(STATE)); } catch { /* nothing kept, or storage is switched off */ }
-  let old = null;
+  let old = null, left = false;      // left: some of version 1's text found no place here, so bash.v1 stays
   try { old = fromV1(JSON.parse(localStorage.getItem(V1))); } catch { /* not there or not readable: it stays as it is */ }
   if (!files.size) {
     const start = old || { files: asFiles(EXAMPLES[0]), cur: EXAMPLES[0].files[0].name };
@@ -115,13 +116,13 @@ async function loadProject() {
     saved = { open: start.files.map((f) => f.path), cur: start.cur, bottom: saved?.bottom };
   } else if (old && keeps) {
     // a tab of version 1 left open went on writing its copy: what differs goes into from-v1/, next to the project
-    const from = old.files.map((f) => ({ path: "from-v1/" + f.path, text: f.text }))
-      .filter((f, i) => files.get(old.files[i].path) !== f.text && files.get(f.path) !== f.text && okPath(f.path) && new TextEncoder().encode(f.text).length <= MAX_FILE);
-    await Promise.all(from.map((f) => keep(f.path, f.text)));
-    if (from.length) say(FROM_V1);
+    const into = intoFromV1(old.files, files);
+    await Promise.all(into.put.map((f) => keep(f.path, f.text)));
+    left = into.stays;
+    if (into.put.length || left) say([into.put.length && FROM_V1, left && FROM_V1_LEFT].filter(Boolean).join(". "));
   }
-  // version 1's copy goes only when the new store holds its files for good (a tab that keeps nothing leaves it)
-  if (old && keeps && store.lasting) try { localStorage.removeItem(V1); } catch { /* it stays; read again next time */ }
+  // version 1's copy goes only when the new store holds all its files for good (a tab that keeps nothing leaves it)
+  if (old && keeps && store.lasting && !left) try { localStorage.removeItem(V1); } catch { /* it stays; read again next time */ }
   const open = Array.isArray(saved?.open) ? [...new Set(saved.open)].filter((p) => typeof files.get(p) === "string") : [];
   if (!open.length) { const first = [...files.keys()].find((p) => typeof files.get(p) === "string"); if (first) open.push(first); }
   const closed = Array.isArray(saved?.closed) ? saved.closed.filter((p) => typeof p === "string") : [];

@@ -66,3 +66,32 @@ export function fromV1(saved) {
   const files = list.map((f) => ({ path: f.name, text: f.text }));
   return { files, cur: (Number.isInteger(saved.cur) && files[saved.cur] || files[0]).path };
 }
+
+/** Text a tab of version 1 went on writing, next to a project that has files: what goes where in from-v1/.
+ *  old: fromV1()'s files; files: Map path -> text, or null for a folder. -> { put: [{ path, text }], stays }
+ *  NAME goes to the first of from-v1/NAME, NAME.2 … NAME.9 that is free (or holds that text already: nothing to do).
+ *  stays: something found no free name or did not fit in the limits, so bash.v1 is kept for a later load. */
+export function intoFromV1(old, files) {
+  const bytes = (t) => new TextEncoder().encode(t).length;
+  const have = new Map(files), put = [];
+  let all = 0, stays = false;
+  for (const t of files.values()) if (typeof t === "string") all += bytes(t);
+  // free: no entry there, no file on the way to it (a file named from-v1), and no folder there known only by its files
+  const free = (p) => !have.has(p) && okPath(p) && !p.split("/").some((_, i, a) => typeof have.get(a.slice(0, i).join("/")) === "string")
+    && ![...have.keys()].some((k) => k.startsWith(p + "/"));
+  for (const f of old) {
+    if (files.get(f.path) === f.text) continue;      // the project has this very text under its own name
+    let to;
+    for (let n = 1; n <= 9 && to === undefined; n++) {
+      const p = "from-v1/" + f.path + (n > 1 ? "." + n : "");
+      if (have.get(p) === f.text) to = null;
+      else if (free(p)) to = p;
+    }
+    if (to === null) continue;
+    const size = bytes(f.text);
+    // never past the limits: kept text is never pushed out of the 5 MB by an import
+    if (to === undefined || size > MAX_FILE || all + size > MAX_ALL) { stays = true; continue; }
+    have.set(to, f.text); put.push({ path: to, text: f.text }); all += size;
+  }
+  return { put, stays };
+}

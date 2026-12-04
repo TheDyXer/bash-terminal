@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { okPath, isText, kept, compare, fromV1, MAX_FILE, MAX_ALL } from "../src/project.js";
+import { okPath, isText, kept, compare, fromV1, intoFromV1, MAX_FILE, MAX_ALL } from "../src/project.js";
 
 test("okPath: plain names in at most 8 folders, nothing that could be an option or leave the folder", () => {
   for (const ok of ["count.sh", "lib/colors.sh", "a/b/c/d/e/f/g/h.txt", "Makefile", "_x.sh"]) assert.ok(okPath(ok), ok);
@@ -84,6 +84,35 @@ test("fromV1: version 1's tabs become the project's files", () => {
     { files: [{ path: "script.sh", text: "echo 1\n" }, { path: "names.txt", text: "a\n" }], cur: "names.txt" });
   assert.equal(fromV1({ files: [{ name: "ok.sh", text: "" }, { name: "../x", text: "" }], cur: 0 }), null);
   for (const bad of [null, {}, { files: [] }, { files: [{ name: "../x", text: "" }] }, { files: [{ name: "a.sh" }] }, "x"]) assert.equal(fromV1(bad), null);
+});
+
+test("intoFromV1: the old tab's text never pushes the kept files past 5 MB, and what does not fit stays in bash.v1", () => {
+  const full = new Map([1, 2, 3, 4, 5].map((i) => [`m${i}.txt`, "x".repeat(1000000)]));
+  assert.deepEqual(intoFromV1([{ path: "script.sh", text: "y".repeat(400000) }], full), { put: [], stays: true });
+  assert.deepEqual(intoFromV1([{ path: "big.txt", text: "z".repeat(MAX_FILE + 1) }], new Map([["script.sh", "echo\n"]])), { put: [], stays: true });
+  // what fits goes in, the rest stays; the project's own text is not copied
+  const two = intoFromV1([{ path: "a.sh", text: "y".repeat(MAX_ALL - 5000010) }, { path: "b.sh", text: "y".repeat(100) }, { path: "m1.txt", text: "x".repeat(1000000) }], full);
+  assert.deepEqual(two.put.map((f) => f.path), ["from-v1/a.sh"]);
+  assert.equal(two.stays, true);
+  assert.deepEqual(intoFromV1([{ path: "m1.txt", text: "x".repeat(1000000) }], full), { put: [], stays: false });
+});
+
+test("intoFromV1: what the visitor has in from-v1/ is never overwritten", () => {
+  const files = new Map([["script.sh", "echo new\n"], ["from-v1", null], ["from-v1/script.sh", "echo mine\n"]]);
+  assert.deepEqual(intoFromV1([{ path: "script.sh", text: "echo old\n" }], files), { put: [{ path: "from-v1/script.sh.2", text: "echo old\n" }], stays: false });
+  assert.deepEqual(intoFromV1([{ path: "script.sh", text: "echo mine\n" }], files), { put: [], stays: false });      // there already
+  files.set("from-v1/script.sh.2", "echo old\n");
+  assert.deepEqual(intoFromV1([{ path: "script.sh", text: "echo old\n" }], files), { put: [], stays: false });
+  for (let i = 2; i <= 9; i++) files.set(`from-v1/script.sh.${i}`, `echo ${i}\n`);
+  assert.deepEqual(intoFromV1([{ path: "script.sh", text: "echo old\n" }], files), { put: [], stays: true });      // no free name
+});
+
+test("intoFromV1: a file named from-v1, or a folder where the copy would go, is never written over", () => {
+  assert.deepEqual(intoFromV1([{ path: "script.sh", text: "echo old\n" }], new Map([["from-v1", "a file\n"]])), { put: [], stays: true });
+  const files = new Map([["from-v1", null], ["from-v1/script.sh", null], ["from-v1/script.sh/a.sh", "echo a\n"]]);
+  assert.deepEqual(intoFromV1([{ path: "script.sh", text: "echo old\n" }], files), { put: [{ path: "from-v1/script.sh.2", text: "echo old\n" }], stays: false });
+  // a folder the store has no record of, known only by a file in it, is taken too
+  assert.deepEqual(intoFromV1([{ path: "script.sh", text: "echo old\n" }], new Map([["from-v1/script.sh/a.sh", "echo a\n"]])).put.map((f) => f.path), ["from-v1/script.sh.2"]);
 });
 
 import { openStore } from "../src/store.js";

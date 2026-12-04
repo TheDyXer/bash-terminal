@@ -436,6 +436,15 @@ const SCENARIOS = {
       await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
       await page.wait(`T.tree().some((e) => e.path === "from-v1/script.sh") && T.looks >= 1`, 8000);
       assert((await state(page)) !== FROM, "the old tab's text was announced again");
+      // the visitor changes the copy, then the old tab saves again: the visitor's text stays, the old tab's goes next to it
+      await type(page, "echo mine > from-v1/script.sh\r");
+      await page.wait(`${idbGet("from-v1/script.sh")}.then((v) => v === "mine\\n")`, 8000);
+      await page.run(`localStorage.setItem("bash.v1", JSON.stringify({ files: [{ name: "script.sh", text: "echo typed-in-old-tab\\n" }], cur: 0, bottom: 0 }))`);
+      await page.run("location.reload()");
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      await page.wait(`T.tree().some((e) => e.path === "from-v1/script.sh.2") && T.looks >= 1`, 8000).catch(async () => { throw new Error("no from-v1/script.sh.2: " + await page.run("JSON.stringify(T.tree())") + " | " + await state(page)); });
+      await type(page, `echo "[$(cat from-v1/script.sh)|$(cat from-v1/script.sh.2)]"\r`);
+      await shows(page, "[mine|echo typed-in-old-tab]");
       clean(page);
     } finally { await page.close(); s.close(); }
   },

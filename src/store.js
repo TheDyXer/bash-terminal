@@ -14,6 +14,8 @@ export async function openStore(idb = globalThis.indexedDB, limit = 5000) {
   // The Map always mirrors the database, so a refused write loses nothing: what was put stays in it.
   const mem = new Map();
   let db = null, req = null, gaveUp = false;
+  // made before the open: a newer page that asks for the database during the first read finds it there
+  const store = { lasting: false, all: async () => new Map(mem), put, del, clear, onfall: null, close() { try { db?.close(); } catch {} db = null; } };
   const open = async () => {
     req = idb.open("bash", 1);
     req.onupgradeneeded = () => req.result.createObjectStore("project");
@@ -37,7 +39,7 @@ export async function openStore(idb = globalThis.indexedDB, limit = 5000) {
     mem.clear();
   }
 
-  const store = { lasting: !!db, all: async () => new Map(mem), put, del, clear, onfall: null, close() { try { db?.close(); } catch {} db = null; } };
+  store.lasting = !!db;
 
   // the change is already in the Map; a refusal of the database only ends the database's part
   function write(change) {
