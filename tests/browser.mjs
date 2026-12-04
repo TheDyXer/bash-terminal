@@ -1515,8 +1515,9 @@ const SCENARIOS = {
     } finally { await page.close(); s.close(); }
   },
   // look A: the debugger is a tile under the editor, its keys and caption on that tile's top border, and the bar at the
-  // bottom takes the focus colour and says where; at 900 px (B's arrangement in A's colours) the panel is under the
-  // editor, over the terminal. The colours of the panel at 4.5:1, the bar of the line that runs next at 3:1.
+  // bottom takes the focus colour and says where. From 1333 px the terminal is a column beside them; narrower the
+  // terminal is under the tile, and at 900 px (B's arrangement in A's colours) the panel is under the editor, over the
+  // terminal. The editor keeps 60 characters of code at each width. The colours of the panel at 4.5:1, the bar of the line that runs next at 3:1.
   async debuga() {
     const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
     const boxes = () => page.run(`JSON.stringify(Object.fromEntries(["files", "ed", "dbg", "term", "dbg-steps"].map((id) => [id, document.getElementById(id).getBoundingClientRect()])))`).then(JSON.parse);
@@ -1528,17 +1529,19 @@ const SCENARIOS = {
       await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 3`, 30000);
       await click(page, "dbg-next");
       await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4`, 15000);
-      for (const [w, h] of [[1440, 900], [1200, 900], [1100, 800], [900, 800]]) {
+      for (const [w, h] of [[1440, 900], [1333, 900], [1200, 900], [1100, 800], [900, 800]]) {
         await page.size(w, h);
         await page.wait(`document.documentElement.clientWidth === ${w} && innerHeight === ${h}`);
         await page.run(painted);
         const b = await boxes(), p = b.dbg, e = b.ed, k = b["dbg-steps"], all = JSON.stringify(b);
         assert(p.top >= e.bottom - 2 && p.left >= b.files.right - 0.5 && p.left < e.right, `at ${w} px the debugger is not under the editor: ` + all);
+        const chars = await page.run(`(document.getElementById("ed").offsetWidth - 15 - document.getElementById("gut").offsetWidth - 18) / T.cell[0]`);      // with a scrollbar, as in debugband
+        assert(chars >= 60, `at ${w} px the editor holds ${chars.toFixed(1)} characters of code, not 60: ` + all);
         assert(await page.run("document.documentElement.scrollWidth <= innerWidth"), `at ${w} px the page is wider than the window`);
         if (w >= 1100) {
-          assert(p.right <= b.term.left, `at ${w} px the debugger is not beside the terminal: ` + all);
-          // the keys on the tile's top border (on one line at 1440 px; narrower, the second line is inside the tile,
-          // above its first heading)
+          assert(w >= 1333 ? p.right <= b.term.left : p.bottom <= b.term.top + 2, `at ${w} px the debugger is not ${w >= 1333 ? "beside" : "over"} the terminal: ` + all);
+          // the keys on the tile's top border (on one line at 1440 px; from 1333 to 1439 px the second line is inside
+          // the tile, above its first heading)
           const head = await page.run(`document.querySelector("#dbg h3:nth-of-type(2)").getBoundingClientRect().top`);
           assert(k.top < p.top && k.top + 21 > p.top && k.left >= p.left && k.right <= p.right && k.bottom <= head && (w < 1440 || k.height < 30), `at ${w} px the step keys are not on the tile's top border: ${all} heading ${head}`);
           for (const id of ["dbg-back", "dbg-into", "dbg-next", "dbg-cont"]) assert(await onTop(page, id), `at ${w} px ${id} is covered`);
@@ -1611,6 +1614,46 @@ const SCENARIOS = {
       await page.wait(`document.getElementById("help").open`);
       await page.run(`document.getElementById("help-debug").scrollIntoView()`);
       await page.shot(shots + "help-debug-phone.png");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // a phone on its side (844x390, touch), both looks: during a session the editor keeps at least 100 px and the line
+  // that runs next is in sight, nothing is wider than the screen, the keys are a finger's size and take a tap. The
+  // terminal is hidden for the session and back once it ends.
+  async debugside() {
+    const s = await site(), page = await openPage("about:blank", { width: 844, height: 390 });
+    const box = (q) => `JSON.stringify(document.querySelector(${JSON.stringify(q)}).getBoundingClientRect())`;
+    try {
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await page.size(844, 390, true);
+      await page.send("Page.navigate", { url: s.url });
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒') && T.dbg().installed", 90000);
+      await setCode(page, "#!/bin/bash\n# Count to three\ntotal=0\nfor n in 1 2 3; do\n  total=$((total + n))\ndone\necho \"total=$total\"\n");
+      for (const look of ["b", "a"]) {
+        if (look === "a") { await page.run(`setLook("a")`); await page.wait(`[...document.fonts].some((f) => f.family.includes("Martian Mono") && f.status === "loaded")`, 10000); await page.run(painted); }
+        await tap(page, "debug");
+        await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 3`, 30000);
+        await tap(page, "dbg-next");
+        await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4`, 15000);
+        await page.run(painted);
+        const ed = JSON.parse(await page.run(box("#ed"))), pc = JSON.parse(await page.run(box("#lines .ln.pc")));
+        assert(ed.height >= 100, `${look}: the editor is ${ed.height} px high during a session: ` + JSON.stringify({ ed, dbg: JSON.parse(await page.run(box("#dbg"))), term: JSON.parse(await page.run(box("#term"))) }));
+        assert(pc.top >= ed.top - 0.5 && pc.bottom <= ed.bottom + 0.5, `${look}: the line that runs next is out of the editor's sight: ` + JSON.stringify({ ed, pc }));
+        assert(await page.run("document.documentElement.scrollWidth === innerWidth"), `${look}: the page is ${await page.run("document.documentElement.scrollWidth")} px wide on a ${await page.run("innerWidth")} px screen`);
+        for (const id of ["dbg-back", "dbg-fwd", "dbg-into", "dbg-next", "dbg-out", "dbg-cont", "debug", "stop"]) {
+          const h = await page.run(`document.getElementById(${JSON.stringify(id)}).getBoundingClientRect().height`);
+          assert(h >= 42 && await onTop(page, id), `${look}: ${id} cannot be tapped (${h} px, or covered)`);
+        }
+        await page.shot(shots + `debug-side-${look}.png`);
+        await tap(page, "dbg-into");      // the loop's line: a tap on a step key steps
+        await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 5`, 15000);
+        await tap(page, "debug");      // Stop debugging
+        await dbgWait(page, `T.dbg().state === "ended"`, 15000);
+        await page.wait(`document.getElementById("term").getBoundingClientRect().height >= 40 && T.term.rows >= 3`, 5000)
+          .catch(async () => { throw new Error(`${look}: the terminal is not back after the session: ${await page.run(box("#term"))}, ${await page.run("T.term.rows")} rows`); });
+        await tap(page, "debug");      // Close debugger
+        await dbgWait(page, `T.dbg().state === "off"`, 5000);
+      }
       clean(page);
     } finally { await page.close(); s.close(); }
   },

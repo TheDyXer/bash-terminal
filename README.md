@@ -17,6 +17,7 @@ npm install --ignore-scripts
 npm run get-image        # out/debian.erofs: unkernel's Debian image for the installed version (74 MB, once)
 npm run build            # dist/site
 npm test                 # Node: the guest side and every example on the real image, and the relay's limits
+npm run test:debug       # Node: the debugger on the real image, each fixture against plain bash
 npm run test:browser     # headless Chrome on the built site; BASH_URL=https://bash.colombus.fun/ for the live one
 node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 ```
@@ -72,7 +73,6 @@ Linux has no internet.
 
 ## Not built (on purpose, so far)
 
-Other distros than Debian, an image of our own with
-nano, man pages and shellcheck preinstalled (today: `sudo apt install`), a disk that survives a reload (only the text
-files of `~/project` do), autocomplete, a formatter (shfmt), colours for here-documents, a project per browser tab
-(a second tab's changes are not kept).
+Other distros than Debian, an image of our own with nano, man pages and shellcheck preinstalled (today:
+`sudo apt install`), a disk that survives a reload (only the text files of `~/project` do), autocomplete, a formatter
+(shfmt), colours for here-documents, a project per browser tab (a second tab's changes are not kept).

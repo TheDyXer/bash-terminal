@@ -230,6 +230,15 @@ body[data-dbg="ended"] :is(#dbg-into, #dbg-next, #dbg-out, #dbg-cont) { display:
 .phone .steps { flex: 1 1 100%; margin: 0; padding: 4px 0; }
 .phone .steps :is(.text, .key) { flex: 1 1 auto; justify-content: center; min-height: 42px; }
 .phone .steps kbd { display: none; }
+/* a phone on its side: under the band, the tab row and the step keys there is no room for the code, a panel and a
+   terminal one over the other. The panel goes beside the editor, and the terminal is hidden while the session runs */
+@media (max-height: 500px) {
+  .phone #app:has(> #dbg:not([hidden])) { grid-template-columns: minmax(0, 1fr) min(300px, 40%); grid-template-rows: minmax(0, 1fr) 0 15px var(--bottom, 40%); column-gap: 6px; }      /* after the end: 3 lines of terminal */
+  .phone #app:has(> #dbg:not([hidden])) :is(.split, .bottom) { grid-column: 1 / -1; }
+  .phone #dbg { grid-area: 1 / 2; max-height: none; border-width: 1px; border-radius: 12px; }
+  .phone [data-dbg="on"] #app:has(> #dbg:not([hidden])) { grid-template-rows: minmax(0, 1fr); }
+  .phone [data-dbg="on"] :is(.split, .bottom) { display: none; }
+}
 @media (forced-colors: active) {
   #pc, .ln.pc { outline: 2px solid Highlight; outline-offset: -2px; }      /* backgrounds are dropped there; the dot is a border, kept */
   .inspect .new th { border-left: 3px solid Highlight; }
@@ -400,10 +409,10 @@ html.phone #files .row { min-height: 40px; }      /* a finger's row, in both loo
 [data-look="a"] .inspect :not(.el) > th { color: var(--c-kw); }      /* B's --band is A's dark bar */
 [data-look="a"] .inspect h3 { letter-spacing: 0; text-transform: lowercase; }
 @media (min-width: 1100px) {
-  /* a tile under the editor, 214 px high as in the picture of the design; the variables first. The middle column a little wider than the
+  /* a tile under the editor, its height fixed at 214 px; the variables first. The middle column a little wider than the
      terminal's, so the step keys take one line on the border at 1440 px */
   [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) { grid-template-columns: 244px minmax(0, 1.2fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 214px; row-gap: 24px; }
-  [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) :is(#files, .bottom) { grid-row: 1 / 3; }
+  [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) :where(#files, .bottom) { grid-row: 1 / 3; }      /* :where: the narrower rules below move them */
   [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) #files .head { flex-wrap: nowrap; }      /* A's caption line, not B's narrow wrap */
   [data-look="a"]:not(.phone) #dbg { grid-area: 2 / 2; display: flex; flex-direction: column; }
   [data-look="a"]:not(.phone) #dbg > * { flex: none; }      /* the tile scrolls; its parts are not squeezed */
@@ -431,7 +440,14 @@ html.phone #files .row { min-height: 40px; }      /* a finger's row, in both loo
   [data-look="a"]:not(.phone) [data-dbg="on"] .band .btn:hover { background: color-mix(in oklab, var(--on-accent) 14%, var(--accent)); }
   [data-look="a"]:not(.phone) [data-dbg="on"] .band :focus-visible { outline-color: var(--on-accent); }
 }
-@media (min-width: 1100px) and (max-width: 1439px) { [data-look="a"]:not(.phone) #dbg { padding-top: 26px; } }      /* the keys' second line */
+/* narrower than 1333 px the editor would have less than 60 characters of code beside the terminal: the terminal
+   goes under the debugger's tile, as the panel is under the editor and over the terminal in B */
+@media (min-width: 1100px) and (max-width: 1332px) {
+  [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) { grid-template-columns: 244px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 214px 30%; }
+  [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) #files { grid-row: 1 / 4; }
+  [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) .bottom { grid-area: 3 / 2; }
+}
+@media (min-width: 1333px) and (max-width: 1439px) { [data-look="a"]:not(.phone) #dbg { padding-top: 26px; } }      /* the keys' second line */
 
 /* ---------- forced colours (a contrast theme of the system): what a box-shadow, a background or a colour alone said
    gets a line in the system's colours, in both looks ---------- */
