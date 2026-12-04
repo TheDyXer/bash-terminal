@@ -41,6 +41,14 @@ const example = async (page, id) => { await page.run(`(() => { const s = documen
 // refuses both, on purpose. The local runs, where nothing is added, show that the page itself has no inline script.
 const CLOUDFLARE = /cloudflareinsights\.com|Executing inline script/;
 const clean = (page) => { const bad = page.logs.filter((l) => /EXCEPTION|Content Security Policy|Refused to/i.test(l) && !/\/u\/m\.js/.test(l) && !(LIVE && CLOUDFLARE.test(l))); assert(!bad.length, "the page logged:\n" + bad.join("\n")); };
+// everything the page fetched is from its own origin; on the live site the browser still lists Cloudflare's beacon,
+// which is let through only when the log shows the policy refused it
+const ownOrigin = async (page) => {
+  const refused = LIVE && page.logs.some((l) => /cloudflareinsights/.test(l) && /Content Security Policy|Refused to/i.test(l));
+  const away = (await page.run(`performance.getEntriesByType("resource").map((r) => r.name).filter((n) => new URL(n).origin !== location.origin)`))
+    .filter((n) => !(refused && new URL(n).hostname === "static.cloudflareinsights.com"));
+  assert(!away.length, "something was fetched from another site: " + away.join(" "));
+};
 
 // how many lines a long status takes (two at most, then it is cut); negative when they do not fit in the band
 const statusLines = `(() => { const s = document.getElementById("state"), was = s.textContent; s.textContent = "a long line of status ".repeat(40); const cs = getComputedStyle(s);
@@ -817,7 +825,7 @@ const SCENARIOS = {
       // check() also says yes for a family the page does not have at all: the faces themselves must be loaded
       const loaded = await page.run(`[...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replace(/"/g, "") + " " + f.weight).join(", ")`);
       for (const f of ["Bricolage Grotesque 800", "Instrument Sans 500", "DM Mono 400"]) assert(loaded.includes(f), `${f} is not loaded (loaded: ${loaded})`);
-      assert(await page.run(`performance.getEntriesByType("resource").every((r) => new URL(r.name).origin === location.origin)`), "something was fetched from another site");
+      await ownOrigin(page);
       assert(await page.run(`document.getElementById("theme-btn") === null`), "the light/dark button is still there");
       assert((await page.run(`T.term.options.theme.background`)).toLowerCase() === "#211a23", "the terminal does not have Debian's background");
       await page.shot(shots + "look-b.png");
@@ -857,7 +865,7 @@ const SCENARIOS = {
       for (const f of ["bricolage-grotesque-latin-800", "instrument-sans-latin-400", "instrument-sans-latin-500", "instrument-sans-latin-600", "dm-mono-latin-400", "dm-mono-latin-500"]) {
         assert(await page.run(`performance.getEntriesByType("resource").some((r) => r.name.includes(${JSON.stringify(`/fonts/${f}-normal.woff2`)}))`), f + " was not fetched");
       }
-      assert(await page.run(`performance.getEntriesByType("resource").every((r) => new URL(r.name).origin === location.origin)`), "something was fetched from another site");
+      await ownOrigin(page);
       // a stored look the page does not know is B; storage that throws is B, and the look still switches for the visit
       await page.run(`localStorage.setItem("bash.look", "zz"); location.reload()`);
       await page.wait("window.T && T.ready", 90000);
@@ -903,7 +911,7 @@ const SCENARIOS = {
       await page.wait(`performance.getEntriesByType("resource").some((r) => /spline-sans-mono-latin-ext-400/.test(r.name))`, 10000).catch(() => { throw new Error("ő did not bring Spline Sans Mono's Latin Extended file"); });
       await page.run(`document.getElementById("state").textContent = "tűrő.txt is not kept"`);
       await page.wait(`performance.getEntriesByType("resource").some((r) => /martian-mono-latin-ext-400/.test(r.name))`, 10000).catch(() => { throw new Error("ő in the bar did not bring Martian Mono's Latin Extended file"); });
-      assert(await page.run(`performance.getEntriesByType("resource").every((r) => new URL(r.name).origin === location.origin)`), "something was fetched from another site");
+      await ownOrigin(page);
       const box = (id) => page.run(`JSON.stringify(document.getElementById(${JSON.stringify(id)}).getBoundingClientRect())`).then(JSON.parse);
       // the editor's box, not the textarea: that is as wide as the longest line, and scrolls in the box
       const [f, e, t] = [await box("files"), await box("ed"), await box("term")];
