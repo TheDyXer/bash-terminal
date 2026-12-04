@@ -27,6 +27,8 @@ const t0 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0)}s] ${s}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sdkLog = (m) => console.error(printable(String(m)));      // the SDK's own messages can carry the guest's text
+// an error nobody awaits, or one thrown in a worker, can hold the guest's text too (Node would print it raw)
+for (const ev of ["unhandledRejection", "uncaughtException"]) process.on(ev, (e) => { console.error(printable(String(e?.stack ?? e))); process.exit(1); });
 
 const ids = process.argv.length > 2 ? process.argv.slice(2) : DISTROS.map((d) => d.id);      // a distro taken out of DISTROS is neither built nor tested
 for (const id of ids) if (!RECIPES[id]) throw new Error(`no recipe "${id}" in image/recipes.mjs (it has: ${Object.keys(RECIPES).join(", ")})`);
@@ -96,6 +98,16 @@ async function stage(id, d, image, dir) {
         printf '127.0.0.1\\tlocalhost\\n127.0.1.1\\tunkernel\\n::1\\tlocalhost ip6-localhost ip6-loopback\\n' > $R/etc/hosts`);
     }
     // the checks, each one a failed build if it fails; and what the image holds, for image/packages/ID.txt
+    // the image is public: no account keeps a password or its hash (shadow(5): "!", "*", "!*" and "!!" are no
+    // password; a "!" before a hash only locks it), passwd has none in its second field, gshadow has no group password,
+    // and the backups the account tools left (the state before their last edit) are gone
+    await sh(`s=$(awk -F: '$2 !~ /^(!|[*]|![*]|!!)$/ { print $1 }' $R/etc/shadow)
+      p=$(awk -F: '$2 != "x" { print $1 }' $R/etc/passwd)
+      g=$(if [ -e $R/etc/gshadow ]; then awk -F: '$2 != "" && $2 !~ /^(!|[*]|![*]|!!)$/ { print $1 }' $R/etc/gshadow; fi)
+      rm -f $R/etc/passwd- $R/etc/shadow- $R/etc/group- $R/etc/gshadow- $R/etc/subuid- $R/etc/subgid-
+      b=$(find $R/etc -maxdepth 1 -name '*-')
+      [ -z "$s$p$g$b" ] || { echo "a password or a backup in the image: shadow [$s] passwd [$p] gshadow [$g] backups [$b]" | tr '\\n' ' '; exit 1; }
+      echo "no password in shadow, passwd or gshadow; no backups"`);
     await sh(`echo ${image} > $R/usr/lib/kw-image
       chroot --userspec=1000:1000 $R sudo -n true; echo "sudo -n works for uid 1000"
       chroot $R bash --version | sed -n 1p; chroot $R tree --version
@@ -117,10 +129,11 @@ async function stage(id, d, image, dir) {
       # deepest first, one by one: busybox's umount (the Alpine builder) has no -R
       { grep " $R/" /proc/mounts || true; } | cut -d' ' -f2 | sort -r | while read -r m; do umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true; done
       if grep " $R/" /proc/mounts; then echo still mounted; exit 1; fi
-      rm -rf $R/tmp/* $R/var/tmp/* 2>/dev/null || true; find $R/var/log -type f -delete 2>/dev/null || true
-      # nothing in the image that any user may write: no file, and no directory without the sticky bit (one of our
-      # files laid early and not again keeps the checkout's 0777); the names on the last line, which the log keeps
-      w=$(find $R -xdev \\( -type f -o -type d ! -perm -1000 \\) -perm -o+w | sed "s|^$R||")
+      rm -rf $R/tmp/* $R/var/tmp/* 2>/dev/null || true; find $R/var/log -type f -delete 2>/dev/null || true`);
+    // nothing in the image that any user may write: no file, and no directory without the sticky bit (one of our
+    // files laid early and not again keeps the checkout's 0777); the names on the last line, which the log keeps.
+    // A step of its own, so a failure names this find.
+    await sh(`w=$(find $R -xdev \\( -type f -o -type d ! -perm -1000 \\) -perm -o+w | sed "s|^$R||")
       [ -z "$w" ] || { echo "$(echo "$w" | wc -l) files or directories any user may write: $(echo "$w" | sed -n 1,10p | tr '\\n' ' ')"; exit 1; }
       du -sh $R`);
     // The tar's order is the image's order: every directory, the boot set, then the rest by name.

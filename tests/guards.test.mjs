@@ -11,7 +11,9 @@ test("local: this PC, the LAN and anything that is not a dotted quad are refused
     "100.127.255.255", "198.18.0.1", "198.19.255.255", "224.0.0.1", "255.255.255.255", "::1", "fe80::1", "fc00::1", "::ffff:192.168.1.1",
     "example.com", "192.168.1.1:80", "010.0.0.1", "012.0.0.1", "1.2.3.4 ", "1.2.3.4\n", "", "x8.8.8.8",
     // what inet_aton reads as 127.0.0.1, and quads that are not canonical
-    "0177.0.0.1", "0x7f.0.0.1", "127.1", "8.8.8.08", "8.8.8.256", "8.8.8.1000"]) assert.equal(local(ip), true, JSON.stringify(ip));
+    "0177.0.0.1", "0x7f.0.0.1", "127.1", "8.8.8.08", "8.8.8.256", "8.8.8.1000",
+    // a leading zero or a value over 255 in a middle octet (inet_aton reads 192.0250.1.1 as 192.168.1.1)
+    "8.010.8.8", "192.0250.1.1", "8.256.8.8"]) assert.equal(local(ip), true, JSON.stringify(ip));
   for (const ip of ["172.15.255.255", "172.32.0.1", "192.167.1.1", "100.63.255.255", "100.128.0.1", "198.17.0.1", "198.20.0.1", "8.8.8.8", "93.184.216.34",
     "8.8.0.8", "8.8.8.255"])
     assert.equal(local(ip), false, ip);

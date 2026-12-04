@@ -44,9 +44,9 @@ node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 
 `image/build.mjs` makes `out/ID.erofs` from unkernel's own image (Debian 13 plus `tree`; Alpine 3.24 plus bash, tree
 and curl) or from the distro's own base (Ubuntu 26.04 LTS's `ubuntu-base`, plus sudo, tree, curl and unkernel's
-files; Fedora 45's container base, plus sudo, tree, ps, less, which, ncurses, diff, hostname and unkernel's files;
-Arch Linux ARM's tarball brought up to the build day by `pacman -Syu`, plus sudo, tree, curl, less, which and
-unkernel's files): the distro's package manager installs into the tree inside an unkernel guest, so nothing it
+files; Fedora 45's container base, plus sudo, tree, ps, less, which, ncurses, diff, hostname, su and unkernel's
+files; Arch Linux ARM's tarball brought up to the build day by `pacman -Syu`, plus sudo, tree, curl, less, which,
+hostname and unkernel's files): the distro's package manager installs into the tree inside an unkernel guest, so nothing it
 downloads runs on the build machine. On Windows the guest's folders have no `O_NOFOLLOW`: the build relies on the
 building user being unable to make symbolic links (Windows' default), so do not build with Developer Mode on or as an
 administrator. Every download is pinned by its SHA-256 in `image/recipes.mjs`, but the packages are not: they come
@@ -98,7 +98,7 @@ grep Fedora-Container-Base-Generic-45-1.4.aarch64.oci.tar.xz Fedora-Container-45
 `fedora.gpg` holds several of Fedora's keys: `gpgv` must say `using RSA key 4F50A6114CD5C6976A7F1179655A4B02F577861E`
 and `Good signature`; the `SHA256 (...) =` hash `grep` prints is the pin. The fingerprint page and the key file are on
 the same host, so check the key once from elsewhere too: on a Fedora system it is
-`/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary` (package `fedora-gpg-keys`); or fetch it by its fingerprint from
+`/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary` (package `fedora-gpg-keys`); or fetch it by its fingerprint from
 a keyserver and use that file as the keyring for the same `gpgv` line:
 
 ```
@@ -130,8 +130,13 @@ sha256sum ArchLinuxARM-aarch64-latest.tar.gz
 ```
 
 `gpgv` must say `using RSA key 68B3537F39A313B3E574D06777193F152BDBE6A6` and `Good signature`; the hash `sha256sum`
-prints is the pin. The Arch image holds the private key `pacman-key --init` made at build time, the same for every
-visitor: harmless in a Linux that is thrown away with the tab, but no one should trust that key.
+prints is the pin. The key `pacman-key --init` makes at build time would be the same for every visitor, so the build
+removes its private half: `/etc/pacman.d/gnupg` keeps the public keyring (`pubring.gpg`, Arch Linux ARM's keys and
+their local signatures), the trust database (`trustdb.gpg`, `tofu.db`), `gpg.conf`, `gpg-agent.conf` and gpg's empty
+`secring.gpg`, and no private key. pacman still checks every package against those keys. What it cannot do is sign a
+key: `pacman-key --populate` and `--lsign-key`, and so a keyring package's update, stop at `There is no secret key
+available to sign with` and import no new key. In a visitor's tab this puts it right (a new key, for that tab alone):
+`sudo pacman-key --init && sudo pacman-key --populate archlinuxarm`.
 
 ## How Run works
 

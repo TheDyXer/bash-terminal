@@ -12,8 +12,9 @@ export const BUILDERS = {
 };
 
 const SHRC = "[ -r /usr/lib/kw/shrc ] && . /usr/lib/kw/shrc";
-// the shrc line appended to a system bashrc: after a last line without its newline it would vanish into that line
-const shrcTo = (f) => `[ -z "$(tail -c1 ${f})" ] || { echo "${f} does not end in a newline"; exit 1; }
+// the shrc line appended to a system bashrc: after a last line without its newline it would vanish into that line,
+// and a missing file would be made anew, holding that line alone
+const shrcTo = (f) => `[ -f ${f} ] && [ -z "$(tail -c1 ${f})" ] || { echo "${f} is missing or does not end in a newline"; exit 1; }
       echo '${SHRC}' >> ${f}`;
 
 export const RECIPES = {
@@ -39,7 +40,7 @@ export const RECIPES = {
       sha256: "5a1906794ced63a71a8119c3f211ef5f0bbe0a243001b4bbd41fdf80c5b219fd",
       file: "ubuntu-base-26.04.1-base-arm64.tar.gz",
     },
-    unpack: "tar -xpf /dl/ubuntu-base-26.04.1-base-arm64.tar.gz -C $R",
+    unpack: "tar -xpf /dl/ubuntu-base-26.04.1-base-arm64.tar.gz --numeric-owner -C $R",
     install: `tar -C /rootfs/ubuntu -cf - --owner=0 --group=0 . | tar -C $R -xf - --keep-directory-symlink --no-overwrite-dir
       chroot $R apt-get update -q 2>&1 | tail -2
       DEBIAN_FRONTEND=noninteractive chroot $R apt-get install -y -q --no-install-recommends sudo tree curl ca-certificates procps less 2>&1 | tail -3
@@ -56,7 +57,7 @@ export const RECIPES = {
     kw: true,
   },
   // Fedora's own container base (its OCI archive's largest blob is the root's one layer), plus sudo, tree, ps, less,
-  // which and ncurses (clear and tput), and unkernel's files (kw: true). The base has no uid 1000 (useradd fails if
+  // which, ncurses (clear and tput), diff, hostname and su, and unkernel's files (kw: true). The base has no uid 1000 (useradd fails if
   // one appears). Its /etc/bashrc sets PS1 only while it is bash's default (a nested bash), and the shrc line after
   // it sets kw-prompt.sh's again: login and nested shells both show "~/project ⇒". dnf needs more than 256 MiB.
   fedora: {
@@ -67,11 +68,13 @@ export const RECIPES = {
       file: "Fedora-Container-Base-Generic-45-1.4.aarch64.oci.tar.xz",
     },
     unpack: `mkdir -p /tmp/oci; tar -xJf /dl/Fedora-Container-Base-Generic-45-1.4.aarch64.oci.tar.xz -C /tmp/oci
-      layer=$(ls -S /tmp/oci/blobs/sha256/* | sed -n 1p); tar -xpf "$layer" --xattrs --xattrs-include='*' -C $R; rm -rf /tmp/oci`,
+      layer=$(ls -S /tmp/oci/blobs/sha256/* | sed -n 1p); tar -xpf "$layer" --numeric-owner --xattrs --xattrs-include='*' -C $R; rm -rf /tmp/oci`,
     install: `chroot $R getent passwd 1000 || echo "no uid 1000 in the base"
-      chroot $R dnf -y -q install --setopt=install_weak_deps=False sudo tree procps-ng less which ncurses diffutils hostname 2>&1 | tail -3
-      chroot $R rpm -q sudo tree procps-ng less which ncurses diffutils hostname
+      chroot $R dnf -y -q install --setopt=install_weak_deps=False sudo tree procps-ng less which ncurses diffutils hostname util-linux 2>&1 | tail -3
+      chroot $R rpm -q sudo tree procps-ng less which ncurses diffutils hostname util-linux
       chroot $R dnf clean all >/dev/null
+      # root's "!unprovisioned" is locked already; a plain "!" is what the build's account check takes
+      chroot $R usermod -p '!' root
       chroot $R useradd -m -u 1000 -U -G wheel,users -s /bin/bash user
       ${shrcTo("$R/etc/bashrc")}`,
     // keys (gpg-pubkey-<key id, 8 hex, or since rpm 6 the fingerprint, 40 hex>-<8 hex>, no arch) are not packages, and
@@ -80,7 +83,7 @@ export const RECIPES = {
     kw: true,
   },
   // Arch Linux ARM's own tarball (without its kernel, firmware and boot files: unkernel brings its own), brought up to
-  // the build day by pacman -Syu, plus sudo, tree, curl, less and which, and unkernel's files (kw: true). Slim as Arch's
+  // the build day by pacman -Syu, plus sudo, tree, curl, less, which and hostname (inetutils), and unkernel's files (kw: true). Slim as Arch's
   // own Docker image is (NoExtract for docs, man pages and translations). The image carries no sync databases: a
   // visitor runs `pacman -Sy` first (Arch's install line in src/distros.js).
   arch: {
@@ -90,8 +93,8 @@ export const RECIPES = {
       sha256: "42a4eeaa038994ffd31fa173256ef2f0ef511358eeb41b9ea1f8626391b9b319",
       file: "ArchLinuxARM-aarch64-latest.tar.gz",
     },
-    unpack: "tar -xpf /dl/ArchLinuxARM-aarch64-latest.tar.gz -C $R --exclude=./boot --exclude=./usr/lib/firmware --exclude=./usr/lib/modules",
-    install: `chroot $R pacman-key --init >/dev/null 2>&1; chroot $R pacman-key --populate archlinuxarm >/dev/null 2>&1
+    unpack: "tar -xpf /dl/ArchLinuxARM-aarch64-latest.tar.gz --numeric-owner -C $R --exclude=./boot --exclude=./usr/lib/firmware --exclude=./usr/lib/modules",
+    install: `chroot $R pacman-key --init 2>&1 | tail -3; chroot $R pacman-key --populate archlinuxarm 2>&1 | tail -3
       for p in $(chroot $R pacman -Qq | grep -E '^(linux-aarch64|linux-firmware.*)$'); do chroot $R pacman -Rdd --noconfirm --dbonly $p | tail -1; done
       c=$R/etc/pacman.conf
       [ "$(grep -c '^\\[options\\]' $c)" = 1 ] && [ "$(grep -cE '^(DisableSandbox|NoExtract)' $c || true)" = 0 ] || { echo "$c: expected one [options] and no DisableSandbox or NoExtract"; exit 1; }
@@ -101,9 +104,13 @@ export const RECIPES = {
       [ "$(grep -cx DisableSandbox $c)" = 1 ] && [ "$(grep -c '^NoExtract' $c)" = 1 ] || { echo "$c: DisableSandbox or NoExtract not set once"; exit 1; }
       # the build's chroot is no mount point, so pacman cannot measure its free space: off for the build only
       sed -i 's/^CheckSpace/#CheckSpace/' $c
-      chroot $R pacman -Syu --noconfirm --needed sudo tree curl less which 2>&1 | tail -4
+      chroot $R pacman -Syu --noconfirm --needed sudo tree curl less which inetutils 2>&1 | tail -4
       sed -i 's/^#CheckSpace/CheckSpace/' $c
-      chroot $R pacman -Q sudo tree curl less which
+      chroot $R pacman -Q sudo tree curl less which inetutils
+      # no kernel came back with the upgrade (a renamed kernel package escapes the loop above); linux-api-headers is
+      # the C library's headers, no kernel
+      k=$(chroot $R pacman -Qq | grep -E '^linux' | grep -vx linux-api-headers || true); [ -z "$k" ] || { echo "kernel packages in the image: $k"; exit 1; }
+      k=$(find $R/boot $R/usr/lib/modules -mindepth 1 2>/dev/null | sed -n 1,5p || true); [ -z "$k" ] || { echo "files under /boot or /usr/lib/modules: $k"; exit 1; }
       grep -E '^(DisableSandbox|NoExtract|CheckSpace)' $c
       rm -rf $R/usr/share/doc/* $R/usr/share/man/* $R/usr/share/info/* $R/usr/share/help/* $R/usr/share/gtk-doc/*
       find $R/usr/share/locale -mindepth 1 -maxdepth 1 ! -name locale.alias -exec rm -rf {} +
@@ -112,11 +119,13 @@ export const RECIPES = {
       # the public keys and their trust stay, so pacman still checks packages
       chroot $R gpgconf --homedir /etc/pacman.d/gnupg --kill all
       rm -rf $R/etc/pacman.d/gnupg/openpgp-revocs.d $R/etc/pacman.d/gnupg/private-keys-v1.d $R/etc/pacman.d/gnupg/pubring.gpg~ $R/etc/pacman.d/gnupg/S.*
+      k=$(find $R/etc/pacman.d/gnupg \\( -name private-keys-v1.d -o -name openpgp-revocs.d -o -name 'S.*' \\)); [ -z "$k" ] || { echo "the keyring keeps a private key or an agent: $k"; exit 1; }
       # the base's own account of uid 1000 (alarm, password alarm) makes room for the user; any other fails the build
       u=$(chroot $R getent passwd 1000 | cut -d: -f1 || true); echo "uid 1000 in the base: \${u:-none}"
       case "$u" in "") ;; alarm) chroot $R userdel -r alarm ;; *) echo "uid 1000 is $u, not alarm"; exit 1 ;; esac
-      # root's password is root in the base, and the image is public: locked, and no account may keep a password
-      chroot $R passwd -l root
+      # root's password is root in the base, and the image is public: not even its hash stays (passwd -l keeps it
+      # behind a "!"); the build's account check wants no password anywhere
+      chroot $R usermod -p '!' root
       # the user's ~/.bashrc is read after /etc/bash.bashrc (and its shrc line) and would set Arch's prompt over
       # kw-prompt.sh's: its one PS1 line becomes a no-op, and a change upstream fails the build
       b=$R/etc/skel/.bashrc
@@ -125,7 +134,6 @@ export const RECIPES = {
       [ "$(grep -c PS1 $b || true)" = 0 ] || { echo "$b: its PS1 line is not at the start of a line"; exit 1; }
       [ "$(grep -c '^:  # the prompt is' $b)" = 1 ]
       chroot $R useradd -m -u 1000 -U -G wheel,users -s /bin/bash user
-      p=$(awk -F: '$2 == "" || $2 ~ /^[^!*]/ { print $1 }' $R/etc/shadow); [ -z "$p" ] || { echo "accounts with a password or none: $p"; exit 1; }
       # after /etc/bash.bashrc's own PS1 line (Arch's prompt in a nested bash)
       ${shrcTo("$R/etc/bash.bashrc")}`,
     packages: "chroot $R pacman -Q",

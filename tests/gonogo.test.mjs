@@ -86,10 +86,20 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
       const last = lastLine(screen());
       assert.equal(last, "~/project ⇒", `${d.id}: the prompt is not unkernel's "~/project ⇒" (kw-prompt.sh); its last line is ${JSON.stringify(last)}`);
       // a nested bash (interactive, not a login shell) typed into the terminal shows the same prompt; then back
-      const nest = seen.length, prompted = (at) => () => /[⇒$#]$/.test(plain(seen.slice(at)).trimEnd());
+      const prompted = (at) => () => /[⇒$#]$/.test(plain(seen.slice(at)).trimEnd());
+      // $SHLVL, typed: one higher in the nested bash, or the prompt seen there is the login shell's (a bash that died)
+      const level = async (where) => {
+        const at = seen.length, lvl = () => /[\r\n]lvl=(\d+)[\r\n]/.exec(plain(seen.slice(at)));
+        await pty.write("echo lvl=$SHLVL\n");
+        await until(() => lvl() && prompted(at)(), 20000).catch((e) => { throw new Error(`${d.id}: \`echo $SHLVL\` in the ${where} never finished: ${e.message}`); });
+        return +lvl()[1];
+      };
+      const login = await level("login shell"), nest = seen.length;
       await pty.write("bash\n");
       await until(prompted(nest), 20000).catch((e) => { throw new Error(`${d.id}: a nested \`bash\` typed into the terminal showed no prompt: ${e.message}`); });
       assert.equal(lastLine(seen.slice(nest)), "~/project ⇒", `${d.id}: a nested \`bash\` does not show "~/project ⇒"; its last line is ${JSON.stringify(lastLine(seen.slice(nest)))}`);
+      const nested = await level("nested bash");
+      assert.equal(nested, login + 1, `${d.id}: $SHLVL is ${nested} in the nested \`bash\` and ${login} in the login shell: the nested bash did not run`);
       const back = seen.length;
       await pty.write("exit\n");
       await until(prompted(back), 20000).catch((e) => { throw new Error(`${d.id}: \`exit\` from the nested bash gave no prompt: ${e.message}`); });
@@ -110,7 +120,7 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
       await expect('id -un; id -u; echo "$HOME"', "user\n1000\n/home/user\n", "commands must run as the account user, uid 1000, home /home/user");
       await expect("sudo -n id -u", "0\n", "sudo -n does not make the user root without a password");
       // one name at a time: dash's command -v with several names looks only at the first
-      await expect("for p in bash tree curl; do command -v $p >/dev/null || echo no $p; done; echo ok", "ok\n", "a program every image must have is missing");
+      await expect("for p in bash tree curl diff cmp hostname ps less which su; do command -v $p >/dev/null || echo no $p; done; echo ok", "ok\n", "a program every image must have is missing");
       const tree = await run("tree --version");
       assert.ok(tree.exitCode === 0 && /^tree v\d/.test(tree.stdout), `${d.id}: tree does not run: \`tree --version\` gave ${said(tree)}`);
       const bash = await sh('bash -c "echo \\${BASH_VERSINFO[0]}"');

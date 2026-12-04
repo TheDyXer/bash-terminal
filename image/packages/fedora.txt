@@ -66,6 +66,7 @@ libdnf5-5.4.6.0-3.fc45.aarch64
 libdnf5-cli-5.4.6.0-3.fc45.aarch64
 libeconf-0.7.9-4.fc45.aarch64
 libevent-2.1.13-1.fc45.aarch64
+libfdisk-2.42.4-1.fc45.aarch64
 libffi-3.5.2-3.fc45.aarch64
 libfido2-1.17.0-5.fc45.aarch64
 libfsverity-1.7-4.fc45.aarch64
@@ -75,6 +76,7 @@ libgomp-16.2.1-2.fc45.1.aarch64
 libgpg-error-1.61-2.fc45.aarch64
 libidn2-2.3.8-4.fc45.aarch64
 libksba-1.8.0-3.fc45.aarch64
+liblastlog2-2.42.4-1.fc45.aarch64
 libmodulemd-2.15.3-3.fc45.aarch64
 libmount-2.42.4-1.fc45.aarch64
 libnghttp2-1.69.0-6.fc45.aarch64
@@ -144,6 +146,7 @@ tar-1.35-10.fc45.aarch64
 tpm2-tss-4.2.0-1.fc45.aarch64
 tree-2.3.1-2.fc45.aarch64
 tzdata-2026c-2.fc45.noarch
+util-linux-2.42.4-1.fc45.aarch64
 util-linux-core-2.42.4-1.fc45.aarch64
 vim-data-9.2.1129-1.fc45.noarch
 vim-minimal-9.2.1129-1.fc45.aarch64
