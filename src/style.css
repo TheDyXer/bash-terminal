@@ -138,6 +138,7 @@ dialog { width: min(660px, calc(100vw - 24px)); max-height: calc(100% - 24px); p
   color: var(--ink); font: 14px/1.55 var(--ui); box-shadow: 0 18px 60px rgba(28, 32, 48, .28); overscroll-behavior: contain; }
 dialog::backdrop { background: rgba(28, 32, 48, .45); }
 dialog h2 { margin: 0 0 10px; font: 800 20px/1.2 var(--disp); letter-spacing: -.01em; }
+dialog h2:focus { outline: none; }      /* Help opens on its title (so at its top): a heading, not a control */
 dialog h3 { margin: 14px 0 2px; font: 600 14px/1.3 var(--ui); }
 dialog ol { margin: 0; padding-left: 20px; }
 dialog li { margin: 4px 0; }
@@ -162,7 +163,7 @@ dialog .fine { margin-top: 10px; color: var(--muted); font-size: 13px; }
   /* the status on a row of its own under the band's keys: beside them two lines hold only the short messages */
   .band { height: auto; min-height: 62px; flex-wrap: wrap; row-gap: 2px; padding: 8px 18px; }
   .go { margin-left: auto; }
-  .state { order: 5; flex: 1 1 100%; }
+  .state { order: 5; flex: 1 1 100%; min-height: calc(2.8em + 10px); }      /* two lines high always: a longer message moves nothing */
 }
 
 /* ---------- phones: a narrow screen, or a low one that is touched. look.js says so (class phone on <html>). Both looks:
@@ -175,21 +176,23 @@ html.phone, .phone body { overflow: hidden; overscroll-behavior: none; }
 .phone .distros button { padding: 6px 10px; }
 .phone .go { gap: 6px; margin-left: auto; }
 .phone .btn { min-height: 42px; padding: 0 10px; }
-.phone .state { order: 5; flex: 1 1 100%; }
+.phone .state { order: 5; flex: 1 1 100%; min-height: calc(2.8em + 10px); }
 .phone .notice { margin: 6px 6px 0; padding: 4px 6px 4px 12px; font-size: 12.5px; }
-/* the editor over the terminal, the bar between them; the files are a drawer over the editor (Files opens it, app.js) */
+/* the editor over the terminal, the bar between them; the files are a drawer over both (Files opens it, app.js) */
 .phone #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(60px, 1fr) 15px var(--bottom, 46%); gap: 0; padding: 6px; }
 .phone .work { display: contents; }
 .phone .editor-pane { grid-area: 1 / 1; border: 1px solid var(--rule); border-radius: 12px 12px 0 0; background: var(--paper); }
-.phone .split { grid-area: 2 / 1; }
+.phone .split { grid-area: 2 / 1; z-index: 3; }
 .phone .split::before { top: 6px; height: 4px; }
+.phone .split::after { content: ""; position: absolute; inset: -5px 0; }      /* a finger's 24 px, over the edges of the two halves */
 .phone .bottom { grid-area: 3 / 1; border-radius: 0 0 12px 12px; overflow: hidden; }
 #files-btn { display: none; }
 .phone #files-btn { display: flex; align-items: center; flex: none; min-height: 42px; }
-.phone #files { grid-area: 1 / 1; z-index: 4; justify-self: start; width: min(320px, 86%); border-radius: 12px 12px 0 0; box-shadow: 0 10px 40px rgba(0, 0, 0, .35);
+.phone #files { grid-area: 1 / 1 / 4 / 2; z-index: 4; justify-self: start; width: min(320px, 86%); border-radius: 12px; box-shadow: 0 10px 40px rgba(0, 0, 0, .35);
   visibility: hidden; transform: translateX(calc(-100% - 12px)); transition: transform .2s ease-out, visibility 0s .2s; }
 .phone #files.open { visibility: visible; transform: none; transition: transform .2s ease-out; }
 .phone #files .head { flex-wrap: wrap; padding: 8px 6px 6px 10px; }
+.phone #files .foot { display: none; }      /* the rows need the height */
 .phone #files .soft { min-height: 36px; }
 html.phone #files .row { min-height: 40px; }      /* a finger's row, in both looks */
 /* the tab row: the tools on a line of their own above Files, the tabs and + */
@@ -219,7 +222,7 @@ html.phone #files .row { min-height: 40px; }      /* a finger's row, in both loo
   .phone .tools select { width: 12ch; }
 }
 
-/* ---------- look A, Tiles (mockups/a-tiles.html): the same elements, other tokens (theme.css) and another arrangement ---------- */
+/* ---------- look A, Tiles: the same elements, other tokens (theme.css) and another arrangement ---------- */
 /* At every width: square corners, the bar's words as tmux has them, the files drawn as the tree command draws them */
 [data-look="a"] { --lh: 22px; }      /* app.js measures it */
 [data-look="a"] *, [data-look="a"] *::before, [data-look="a"] *::after { border-radius: 0 !important; }      /* A has no round corner anywhere */
@@ -229,7 +232,7 @@ html.phone #files .row { min-height: 40px; }      /* a finger's row, in both loo
 [data-look="a"] .mark span[aria-hidden] { display: none; }
 [data-look="a"] .mark::before { content: "["; content: "[" / ""; }
 [data-look="a"] .mark::after { content: "]"; content: "]" / ""; }
-/* the distros as tmux's windows: 1:debian*, the number by a counter, so the buttons of Stage 2 get theirs */
+/* the distros as tmux's windows: 1:debian*, the number by a counter, so the distro picker's buttons get theirs */
 [data-look="a"] .distros { gap: 0; padding: 0; background: none; counter-reset: distro; }
 [data-look="a"] .distros button { gap: 0; padding: 0 13px; color: var(--muted); font: 600 11px/30px var(--disp); text-transform: lowercase; }
 [data-look="a"] .distros button::before { counter-increment: distro; content: counter(distro) ":"; content: counter(distro) ":" / ""; }
@@ -270,7 +273,7 @@ html.phone #files .row { min-height: 40px; }      /* a finger's row, in both loo
 [data-look="a"] .tab.on .nm::after { content: "*"; content: "*" / ""; }
 [data-look="a"] .tx:hover { background: var(--soft); }      /* B's hover is nearly white: A's light × vanished on it */
 
-/* Three tiles side by side and tmux's bar at the bottom: where they fit, and not on a phone (Task 8: there A has B's
+/* Three tiles side by side and tmux's bar at the bottom: where they fit, and not on a phone (there A has B's
    arrangement in A's colours). The bar is the band, moved by order: the keyboard still meets it first. */
 @media (min-width: 1100px) {
   [data-look="a"]:not(.phone) .band { order: 1; align-items: stretch; height: 30px; gap: 0; padding: 0; font: 600 11px/30px var(--disp); }

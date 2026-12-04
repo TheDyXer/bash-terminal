@@ -44,9 +44,17 @@ const clean = (page) => { const bad = page.logs.filter((l) => /EXCEPTION|Content
 const statusLines = `(() => { const s = document.getElementById("state"), was = s.textContent; s.textContent = "a long line of status ".repeat(40); const cs = getComputedStyle(s);
   const n = Math.round((s.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)) / parseFloat(cs.lineHeight));
   const b = s.closest("header").getBoundingClientRect(), r = s.getBoundingClientRect(); s.textContent = was; return r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5 ? n : -n; })()`;
-// the longest message the page says (Run while a program runs) is shown whole, not cut
-const longestWhole = `(() => { const s = document.getElementById("state"), was = s.textContent;
-  s.textContent = "The terminal is busy with a program. End it (Stop, or Ctrl+C in the terminal), then press Run again"; const ok = s.scrollHeight <= s.clientHeight + 1; s.textContent = was; return ok; })()`;
+// the longest message without a file name (Run while a program runs), said as an error, is shown whole, not cut
+const BUSY = "The terminal is busy. End its program (Stop or Ctrl+C), then press Run again";
+const longestWhole = `(() => { const s = document.getElementById("state"), was = s.textContent, kind = s.dataset.kind;
+  s.textContent = ${JSON.stringify(BUSY)}; s.dataset.kind = "err"; const ok = s.scrollHeight <= s.clientHeight + 1; s.textContent = was; s.dataset.kind = kind; return ok; })()`;
+// where its status has a row of its own, the row does not change height with the message: true, or the editor's two tops
+const noJump = `(() => { const s = document.getElementById("state"), was = s.textContent, top = () => document.getElementById("ed").getBoundingClientRect().top;
+  s.textContent = "Ready"; const a = top(); s.textContent = "a long line of status ".repeat(40); const b = top(); s.textContent = was;
+  return Math.abs(a - b) < 0.5 || a + " / " + b; })()`;
+// the editor's cell as app.js uses it, against one measured now in the page's font
+const cellOk = `(() => { const p = document.createElement("span"); p.textContent = "0".repeat(50); document.getElementById("hl").append(p); const w = p.getBoundingClientRect().width / 50; p.remove();
+  return Math.abs(T.cell[0] - w) < 0.01 && T.cell[1] === parseFloat(getComputedStyle(document.getElementById("src")).lineHeight); })()`;
 // the contrast of an element's text against the first background under it that is not see-through
 const ratioOf = (sel) => `(() => {
   const px = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
@@ -179,7 +187,13 @@ const SCENARIOS = {
     const closed = `(document.getElementById("files").getBoundingClientRect().right <= 0 || getComputedStyle(document.getElementById("files")).visibility === "hidden")`;
     const open = `(document.getElementById("files").getBoundingClientRect().left >= 0 && getComputedStyle(document.getElementById("files")).visibility === "visible")`;
     const height = (sel) => page.run(`document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect().height`);
+    const key = async (k, code) => { for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code }); };
+    const centre = async (id) => JSON.parse(await page.run(`(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); })()`));
+    const touch = async (id) => { const p = await centre(id); await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [p] }); await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }); };
+    const size = async (w, h, mobile) => { await page.size(w, h, mobile); await page.wait(`innerWidth === ${w} && innerHeight === ${h}`); };
     try {
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });      // a finger: (pointer: coarse)
+      await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });      // focus events as in a window that has the focus
       await page.size(390, 844, true);
       await page.send("Page.navigate", { url: s.url });
       await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
@@ -210,11 +224,60 @@ const SCENARIOS = {
         for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
         await page.wait(closed, 5000).catch(() => { throw new Error(`${look}: Escape did not close the drawer`); });
         assert((await page.run("document.activeElement.id")) === "files-btn", `${look}: after Escape the keyboard is not on Files`);
+        // Escape while a name is typed in the drawer cancels the name only
+        await click(page, "files-btn"); await page.wait(open, 5000);
+        await key("F2", 113); await page.wait(`document.querySelector("#files input.rn")`, 5000);
+        await key("Escape", 27); await page.wait(`!document.querySelector("#files input.rn")`, 5000);
+        assert(await page.run(`${open} && document.getElementById("files").classList.contains("open")`), `${look}: Escape on a name closed the drawer`);
+        // the keyboard leaves the drawer (Tab): it closes
+        await key("Tab", 9);
+        await page.wait(closed, 5000).catch(async () => { throw new Error(`${look}: the keyboard left the drawer (to ${await page.run("document.activeElement.id || document.activeElement.className")}) and it stayed open`); });
+        // a finger on something outside it that takes no focus (the status line): it closes
+        await click(page, "files-btn"); await page.wait(open, 5000);
+        await touch("state");
+        await page.wait(closed, 5000).catch(() => { throw new Error(`${look}: a touch outside the drawer did not close it`); });
+        // the status row keeps its height; the bar between editor and terminal is a 24 px target
+        const jump = await page.run(noJump);
+        assert(jump === true, `${look}: a two-line status moves the editor: ` + jump);
+        const sp = await centre("split");
+        for (const dy of [-11, 11]) assert(await page.run(`document.elementFromPoint(${sp.x}, ${sp.y + dy})?.id === "split"`), `${look}: the bar between editor and terminal is not a 24 px target (${dy} px from its middle)`);
+        // Help opens at its top, with the keyboard on its title, and gives the keyboard back to its button
+        await page.run(`document.getElementById("help-btn").focus(); document.getElementById("help-btn").click()`);
+        await page.wait(`document.getElementById("help").open`);
+        assert(await page.run(`document.activeElement.id === "help-title" && document.getElementById("help").scrollTop === 0`), `${look}: Help did not open at its top: on ` + await page.run(`document.activeElement.id || document.activeElement.tagName`) + ", scrolled " + await page.run(`document.getElementById("help").scrollTop`));
+        if (look === "b") await page.shot(shots + "phone-help-b.png");
+        await page.run(`document.querySelector("#help form button").click()`);
+        await page.wait(`!document.getElementById("help").open && document.activeElement.id === "help-btn"`, 5000).catch(() => { throw new Error(`${look}: closing Help did not give the keyboard back to its button`); });
+        // at 360 px the busy message is whole
+        await size(360, 740, true);
+        assert(await page.run(longestWhole), `${look}: at 360 px the busy message is cut`);
+        await size(390, 844, true);
         await click(page, "run"); await shows(page, "bash script.sh");
         await page.wait("T.screen().includes('What is your name?')"); await type(page, "x\r"); await page.wait("T.screen().endsWith('⇒')", 10000);
         await page.run("T.term.clear()");
         await page.shot(shots + `phone-${look}.png`);
       }
+      // the window leaves the phone's layout with the drawer open, and comes back: closed, and the editor's cell measured again
+      await click(page, "files-btn"); await page.wait(open, 5000);
+      await size(1200, 844, false);
+      await page.wait(`!document.documentElement.classList.contains("phone")`);
+      assert(await page.run(`!document.getElementById("files").classList.contains("open") && document.getElementById("files-btn").getAttribute("aria-expanded") === "false"`), "the drawer stayed open when the window left the phone's layout");
+      assert(await page.run(cellOk), "the editor's cell was not measured again when the window left the phone's layout");
+      await size(390, 844, true);
+      await page.wait(`document.documentElement.classList.contains("phone")`);
+      // (it may slide out from where the wide layout had it: waited for)
+      await page.wait(`${closed} && !document.getElementById("files").classList.contains("open")`, 5000).catch(() => { throw new Error("the drawer is open again when the window came back to the phone's layout"); });
+      assert(await page.run(cellOk), "the editor's cell was not measured again when the window came back to the phone's layout");
+      // a phone on its side: the drawer shows at least four whole rows
+      await type(page, "touch f1.txt f2.txt f3.txt f4.txt f5.txt\r");
+      await page.wait(`T.tree().filter((e) => /^f\\d\\.txt$/.test(e.path)).length === 5`, 8000);
+      await size(844, 390, true);
+      await page.wait(`document.documentElement.classList.contains("phone")`);
+      await click(page, "files-btn"); await page.wait(open, 5000);
+      const rows = await page.run(`(() => { const t = document.querySelector('#files [role="tree"]').getBoundingClientRect();
+        return [...document.querySelectorAll('#files [role="treeitem"]')].filter((r) => { const b = r.getBoundingClientRect(); return b.top >= t.top - 0.5 && b.bottom <= t.bottom + 0.5; }).length; })()`);
+      assert(rows >= 4, `on a phone on its side the drawer shows ${rows} whole rows`);
+      await page.shot(shots + "phone-files-844x390.png");
       clean(page);
     } finally { await page.close(); s.close(); }
   },
@@ -657,6 +720,8 @@ const SCENARIOS = {
       await page.wait(`document.documentElement.clientWidth === 900`);
       assert((await page.run(statusLines)) === 2, "at 900 px a long status line does not take two lines in the band");
       assert(await page.run(longestWhole), "at 900 px the longest message is cut");
+      const jump = await page.run(noJump);
+      assert(jump === true, "at 900 px a two-line status moves the editor: " + jump);
       await page.send("Emulation.clearDeviceMetricsOverride");
       await page.wait(`document.documentElement.clientWidth > 1000`);
       const ratio = await termRatio(page);
@@ -698,9 +763,6 @@ const SCENARIOS = {
     const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
     const key = async (k, code) => { for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code }); };
     const loaded = () => page.run(`[...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replace(/"/g, "") + " " + f.weight).join(", ")`);
-    // the editor's cell as app.js uses it, against one measured now in the page's font
-    const cellOk = `(() => { const p = document.createElement("span"); p.textContent = "0".repeat(50); document.getElementById("hl").append(p); const w = p.getBoundingClientRect().width / 50; p.remove();
-      return Math.abs(T.cell[0] - w) < 0.01 && T.cell[1] === parseFloat(getComputedStyle(document.getElementById("src")).lineHeight); })()`;
     try {
       assert(!(await page.run(`performance.getEntriesByType("resource").some((r) => /fonts-a\\.css|martian|spline/i.test(r.name))`)), "A's fonts were fetched under look B");
       // a program waits in the terminal while the look changes: its text and the program stay

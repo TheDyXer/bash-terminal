@@ -552,7 +552,7 @@ async function run() {
     await flush();
     const stuck = dirty.has(name) ? name : [...dirty][0];      // Run never runs an older text than the tab's
     if (stuck) return say(`Could not write ${stuck} into the Linux: not run`, "err");
-    if ((await shell.run(name)).busy) { busy = true; return setState("The terminal is busy with a program. End it (Stop, or Ctrl+C in the terminal), then press Run again", "err"); }
+    if ((await shell.run(name)).busy) { busy = true; return setState("The terminal is busy. End its program (Stop or Ctrl+C), then press Run again", "err"); }
     settle();
     term.focus();      // what the script asks for is typed there
     count("Run");
@@ -689,8 +689,9 @@ $("split").addEventListener("keydown", (e) => {
   if (d) { e.preventDefault(); setBottom(document.querySelector(".bottom").offsetHeight + d); saveState(); }
 });
 
-// ---------- phones: the files are a drawer over the editor (style.css). Files opens it; a file chosen, Escape or a
-// touch outside it closes it. Open, the keyboard is in it; closed from inside, the keyboard is back on Files ----------
+// ---------- phones: the files are a drawer over the editor and the terminal (style.css). Files opens it; a file chosen,
+// Escape, the keyboard or a touch going elsewhere, or the window leaving the phone's layout closes it. Open, the
+// keyboard is in it; closed from inside, the keyboard is back on Files ----------
 function drawer(open) {
   const had = $("files").contains(document.activeElement);
   $("files").classList.toggle("open", open);
@@ -701,6 +702,8 @@ function drawer(open) {
 $("files-btn").addEventListener("click", () => drawer(!$("files").classList.contains("open")));
 $("files").addEventListener("keydown", (e) => { if (e.key === "Escape" && $("files").classList.contains("open")) drawer(false); });
 document.addEventListener("pointerdown", (e) => { if ($("files").classList.contains("open") && !e.target.closest("#files, #files-btn, dialog")) drawer(false); });
+// what the drawer covers is not for the keyboard while it is open (a question asked from a row is)
+document.addEventListener("focusin", (e) => { if ($("files").classList.contains("open") && !e.target.closest("#files, dialog")) drawer(false); });
 
 // ---------- help, messages ----------
 $("help-btn").addEventListener("click", () => $("help").showModal());
@@ -729,7 +732,9 @@ function measure() {
 }
 measure();
 document.fonts.ready.then(measure);
-new MutationObserver(() => { measure(); sayBottom(); fontsIn().then(measure); }).observe(document.documentElement, { attributeFilter: ["data-look"] });
+// another look, or the window going in or out of the phone's layout (class phone, look.js): the editor's cell again; the drawer closed
+new MutationObserver(() => { measure(); sayBottom(); fontsIn().then(measure); if ($("files").classList.contains("open")) drawer(false); })
+  .observe(document.documentElement, { attributeFilter: ["data-look", "class"] });
 sayBottom();
 const loaded = loadProject().then(() => { if (st.bottom) setBottom(st.bottom); renderTabs(); loadEditor(); draw(); });
 // for tests/browser.mjs. hold(true): typed text is not written until hold(false), so a test can change a file on both sides

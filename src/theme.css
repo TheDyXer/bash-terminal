@@ -1,6 +1,6 @@
 /* The colours and type of the page, look B: it wears the colours of the Linux that runs. data-distro on <html>
    (look.js starts with Debian, app.js sets the running Linux's) picks the distro's four; the rest is derived.
-   One meaning each: red = a breakpoint or an error line, yellow = the line that runs next (Stage 3). Nothing else. */
+   One meaning each: red = a breakpoint or an error line, yellow = the line that runs next (the debugger). Nothing else. */
 :root {
   color-scheme: light;
   --ink: #1C2030; --muted: #677085; --paper: #FFFFFF; --rule: #E2E5EB; --red: #D92D20; --yellow: #F5B700;
@@ -11,7 +11,7 @@
   --mono: "DM Mono", ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; --mono-bold: 500;      /* app.js gives both to the terminal */
 }
 :root, [data-distro="debian"] { --band: #7B0A32; --accent: #D70A53; --on-accent: #FFFFFF; --term: #211A23; }
-/* Stage 2's distros, unused until then */
+/* the distro picker's distros, unused until it comes */
 [data-distro="ubuntu"] { --band: #300A24; --accent: #E95420; --on-accent: #2A0B00; --term: #300A24; }
 [data-distro="fedora"] { --band: #1D3C6E; --accent: #3C6EB4; --on-accent: #FFFFFF; --term: #101B2E; }
 [data-distro="arch"]   { --band: #0E2C40; --accent: #1793D1; --on-accent: #04121C; --term: #0B1118; }
@@ -21,7 +21,7 @@
   --term-accent: color-mix(in oklab, var(--accent) 55%, #FFFFFF); --wash-red: color-mix(in oklab, var(--red) 12%, #FFFFFF);
 }
 
-/* Look A, Tiles (mockups/a-tiles.html): the same tokens, a dark page; its own colours for every distro (Stage 2 changes
+/* Look A, Tiles: the same tokens, a dark page; its own colours for every distro (another distro changes
    only the words in the bar). Its fonts are in fonts-a.css, which look.js links only for A. */
 [data-look="a"] {
   color-scheme: dark;
