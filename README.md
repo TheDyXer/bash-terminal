@@ -45,7 +45,9 @@ node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 `image/build.mjs` makes `out/ID.erofs` from unkernel's own image (Debian 13 plus `tree`; Alpine 3.24 plus bash, tree
 and curl) or from the distro's own base (Ubuntu 26.04 LTS's `ubuntu-base`, plus sudo, tree, curl and unkernel's
 files): the distro's package manager installs into the tree inside an unkernel guest, so nothing it downloads runs
-on the build machine. Every download is pinned by its SHA-256 in `image/recipes.mjs`, but the packages are not: they
+on the build machine. On Windows the guest's folders have no `O_NOFOLLOW`: the build relies on the building user
+being unable to make symbolic links (Windows' default), so do not build with Developer Mode on or as an administrator.
+Every download is pinned by its SHA-256 in `image/recipes.mjs`, but the packages are not: they
 come from the distro's archive on the build day, checked by its signing keys (which come with the pinned base), so a
 rebuild is not byte-for-byte the same image. `image/packages/ID.txt` lists the packages and versions of the image
 built last, which is the one published. `image/rootfs/` (unkernel's files, laid into the images) is GPL-2.0-or-later,

@@ -11,9 +11,10 @@
 // Needs the internet (the distros' packages) and, on Windows, WSL with Ubuntu.
 import { createKernel, fetchDistro, directBackend, policyBackend, nodeFs, F_RO } from "unkernel";
 import { execFileSync } from "node:child_process";
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { fetchPinned, sha256 } from "./download.mjs";
+import { local, packageList, printable, stagedTar } from "./guards.mjs";
 import { distroHeader, prefetchFor, readHeader } from "./header.mjs";
 import { BUILDERS, RECIPES } from "./recipes.mjs";
 import { DISTROS } from "../src/distros.js";
@@ -41,11 +42,6 @@ const ALWAYS = "usr/local/sbin/kw-init etc/hostname etc/passwd etc/group etc/res
 
 // The build guest's network: the internet, never this PC, its LAN or another local address (a package's install
 // script runs as root in there). The guest's own DNS lookups go through the backend, not through this.
-const local = (ip) => {
-  const m = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(ip), a = +m?.[1], b = +m?.[2];
-  return !m || a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32)
-    || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128) || (a === 198 && (b === 18 || b === 19));
-};
 const publicOnly = (id) => policyBackend(directBackend(), ({ transport, host, port }) => {
   if (!local(host)) return true;
   log(`${id}: the build guest's ${transport} connection to ${host}:${port} refused: a local address`);
@@ -69,14 +65,15 @@ async function stage(id, d, image, dir) {
     log("$ " + cmd.trim().split("\n")[0]);
     const r = await vm.exec("bash", ["-eo", "pipefail", "-c", `R=${R}\n${cmd}`], { user: "root", cwd: "/" });
     const said = (quiet ? r.stderr : r.stdout + r.stderr).trimEnd();
-    if (said) console.log(said.split("\n").slice(-15).join("\n"));
+    if (said) console.log(printable(said.split("\n").slice(-15).join("\n")));
     if (r.exitCode !== 0) throw new Error(`${id}: failed (${r.exitCode}): ${cmd.trim().split("\n")[0]}`);
     return r.stdout;
   };
+  let failed;
   try {
     if (d.builder === "alpine") {      // the build's own shell, and GNU tar and chroot (busybox's lack --xattrs and --userspec)
       const r = await vm.exec("sh", ["-c", "apk --no-cache add bash >/dev/null"], { user: "root" });
-      if (r.exitCode !== 0) throw new Error(`${id}: apk add bash failed in the builder: ${r.stderr}`);
+      if (r.exitCode !== 0) throw new Error(`${id}: apk add bash failed in the builder: ${printable(r.stderr)}`);
       await sh("apk --no-cache add strace tar coreutils >/dev/null; strace -V | sed -n 1p");
     } else await sh("apt-get install -y -q strace >/dev/null 2>&1; strace -V | sed -n 1p");
     await sh(`echo "/out: [$(ls -A /out)]"; [ -z "$(ls -A /out)" ] || { echo "/out is not this build's empty folder"; exit 1; }
@@ -129,33 +126,21 @@ async function stage(id, d, image, dir) {
       n=0; while read -r p; do [ -s "$p" ] && n=$((n + 1)); done < /tmp/boot; echo $n`)).trim().split("\n").pop();
     if (!(first > 0)) throw new Error(`${id}: no boot set`);
     return { first, packages };
+  } catch (e) {
+    failed = e;
+    throw e;
   } finally {
     // the guest must be gone before the host looks at what it wrote: a running one could still change it
-    const gone = (ms) => Promise.race([vm.exited.then(() => true), sleep(ms).then(() => false)]);
-    vm.write("poweroff\n");
-    if (!(await gone(15000))) { log(`${id}: the build guest did not power off in 15 s; stopping it`); vm.stop({ reason: "the build guest did not power off" }).catch(() => {}); }
-    if (!(await gone(15000))) throw new Error(`${id}: the build guest is still running; nothing it wrote is used`);
+    try {
+      const gone = (ms) => Promise.race([vm.exited.then(() => true), sleep(ms).then(() => false)]);
+      vm.write("poweroff\n");
+      if (!(await gone(15000))) { log(`${id}: the build guest did not power off in 15 s; stopping it`); vm.stop({ reason: "the build guest did not power off" }).catch(() => {}); }
+      if (!(await gone(15000))) throw new Error(`${id}: the build guest is still running; nothing it wrote is used`);
+    } catch (e) {
+      if (!failed) throw e;
+      failed.message += `\n(and then: ${e.message})`;      // the build's own failure is the one to read
+    }
   }
-}
-
-// What the guest printed as the image's package list (it goes into a committed file): one "name version" (dpkg,
-// pacman) or "name-version" (apk, rpm) per line, the version starting with a digit; nothing else.
-const PACKAGE = /^[A-Za-z0-9][A-Za-z0-9+._@:-]*[\t ]\d[A-Za-z0-9+._~:^-]*$|^[A-Za-z0-9][A-Za-z0-9+._@-]*-\d[A-Za-z0-9+._~^-]*$/;
-function packageList(id, text) {
-  const lines = text.trimEnd().split("\n");
-  const bad = !text.trim() ? "it is empty" : text.length > MiB ? `${text.length} bytes` : lines.length > 20000 ? `${lines.length} lines`
-    : lines.find((l) => l.length > 256 || !PACKAGE.test(l));
-  if (bad !== undefined) throw new Error(`${id}: the package list is not a list of packages: ${JSON.stringify(bad.slice(0, 200))}`);
-  return lines.join("\n") + "\n";
-}
-
-// The guest wrote the stage folder as root. The host takes only ID.tar from it, and only as a plain file of its own:
-// a link planted there would make the host read (and pack) a file of this PC's instead.
-function stagedTar(id, dir) {
-  const name = `${id}.tar`, found = readdirSync(dir), s = lstatSync(dir + name, { throwIfNoEntry: false });
-  const what = !s ? "missing" : s.isSymbolicLink() ? "a link" : !s.isFile() ? "not a file" : s.nlink !== 1 ? `a file with ${s.nlink} names (a hard link)` : "";
-  if (what || found.length !== 1) throw new Error(`${id}: the stage folder must hold ${name} alone, as a plain file; it holds ${JSON.stringify(found)}${what ? `, and ${name} is ${what}` : ""}`);
-  return dir + name;
 }
 
 // ---- 3. pack, on Linux ----
@@ -197,11 +182,11 @@ async function measure(id, image, img) {
       pty.output.pipeTo(new WritableStream({ write: (b) => { seen += dec.decode(b, { stream: true }); } })).catch(() => {});
       const prompt = () => /[⇒$#]\s*$/.test(seen.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ""));
       for (const end = Date.now() + 120000; Date.now() < end && !prompt(); ) await sleep(20);
-      if (!prompt()) throw new Error(`${id}: no prompt within 120 s; the console showed:\n${seen.slice(-600)}`);
+      if (!prompt()) throw new Error(`${id}: no prompt within 120 s; the console showed:\n${printable(seen.slice(-600))}`);
       bootRead = reads.reduce((n, r) => n + r[1], 0);      // up to the prompt
       await vm.exec("sh", ["-c", 'mkdir -p "$0" && cat > "$0/a.sh"', "/home/user/project"], { input: "echo hi\n" });
       const n = await vm.exec("bash", ["-n", "a.sh"], { cwd: "/home/user/project" });
-      if (n.exitCode !== 0) throw new Error(`${id}: bash -n failed: ${n.stderr}`);
+      if (n.exitCode !== 0) throw new Error(`${id}: bash -n failed: ${printable(n.stderr)}`);
     } finally {
       vm.write("poweroff\n");
       await Promise.race([vm.exited, sleep(8000)]);
