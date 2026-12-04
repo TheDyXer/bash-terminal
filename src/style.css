@@ -33,6 +33,20 @@ kbd { margin-left: 6px; font: 500 11px var(--mono); }
   .band { gap: 14px; }
   .distros button { padding: 6px 11px; }
 }
+/* with Debug in the band, the keys give the status more room up to 1599 px: no key hints there (their titles and
+   aria-keyshortcuts still say them), a little less padding */
+@media (max-width: 1599px) {
+  :root:not([data-look="a"]) .band .btn kbd { display: none; }
+  :root:not([data-look="a"]) .band .btn { padding: 8px 12px; }
+}
+@media (max-width: 1439px) {
+  :root:not([data-look="a"]) .band .btn { padding: 8px 10px; }
+  :root:not([data-look="a"]) .band .go { gap: 6px; }
+}
+@media (max-width: 1099px) {      /* Tiles, where its band takes B's keys */
+  [data-look="a"] .band .btn kbd { display: none; }
+  [data-look="a"] .band .btn { padding-left: 10px; padding-right: 10px; }
+}
 @media (max-width: 1199px) {
   .distros button { display: none; }
   .distros select { display: block; }
