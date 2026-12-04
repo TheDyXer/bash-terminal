@@ -410,8 +410,8 @@ function rename(i) {
     if (done) return;
     done = true;
     const name = inp.value.trim();
-    if (yes && name.includes("/")) refuse(SLASH_RULE);
-    else if (yes && name && dir + name !== old) return renamePath(old, dir + name).then(() => { renderTabs(); renderGutter(); });
+    // a name with a / is refused by renamePath, as from the tree
+    if (yes && name && dir + name !== old) return renamePath(old, dir + name).then(() => { renderTabs(); renderGutter(); });
     renderTabs(); renderGutter();
   };
   inp.addEventListener("keydown", (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); e.stopPropagation(); });
@@ -588,7 +588,8 @@ async function openShell() {
   const mine = pty = await shell.open(term.cols, term.rows);
   // xterm says when it has drawn a piece; only then the next one is read, so a flood slows the program and not the page
   mine.output.pipeTo(new WritableStream({ write: (bytes) => new Promise((ok) => term.write(bytes, ok)) })).catch(() => {});
-  const again = () => { if (pty === mine) { pty = null; term.write("\r\n\x1b[2m[the shell ended; here is a new one]\x1b[0m\r\n"); openShell().catch(fail); } };
+  // in grey (bright black), not dim: xterm lifts grey to 4.5:1 and leaves dim text under it
+  const again = () => { if (pty === mine) { pty = null; term.write("\r\n\x1b[90m[the shell ended; here is a new one]\x1b[0m\r\n"); openShell().catch(fail); } };
   mine.ended.then(again, again);
 }
 async function startTerminal() {
@@ -612,6 +613,8 @@ async function startTerminal() {
     term.options.theme = termTheme();
     if (changes.some((c) => c.attributeName === "data-look")) fontsIn().then(() => { term.options.fontFamily = css("--mono"); term.options.fontWeightBold = css("--mono-bold"); fit.fit(); });
   }).observe(document.documentElement, { attributeFilter: ["data-look", "data-distro"] });
+  // a font that came after fontsIn() gave up: xterm measures its cells only when an option changes, and ignores the same value
+  document.fonts.addEventListener("loadingdone", () => { const f = css("--mono"); term.options.fontFamily = f + " "; term.options.fontFamily = f; fit.fit(); });
 }
 /** What the terminal shows, as text: for the tests. */
 const screen = () => { const b = term.buffer.active, out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return out.join("\n").trimEnd(); };
@@ -630,6 +633,7 @@ async function keepDownloads() {
   } catch (e) { console.warn("no service worker: downloads are not kept between visits", e); }
 }
 
+const startup = [0, 0];      // when the Linux was up, when the terminal opened (ms): for the tests
 async function boot() {
   chip("Starting…", "boot");
   await keepDownloads();
@@ -640,6 +644,7 @@ async function boot() {
     const [distro, engine] = said.stdout.split("\n").map((l) => l.trim());
     if (/^[a-z]+$/.test(distro)) document.documentElement.dataset.distro = distro;      // the page wears its colours (theme.css)
     shell = new Shell(vm);
+    startup[0] = performance.now();
     await loaded;
     // the Linux gets the project, then the terminal opens in it, then the first look
     await serial(async () => {
@@ -650,6 +655,7 @@ async function boot() {
       } finally { linked = true; }
     });
     await startTerminal();
+    startup[1] = performance.now();
     chip(engine || "Linux", "ok");
     settle();
     serial(look).then(check);
@@ -728,7 +734,7 @@ sayBottom();
 const loaded = loadProject().then(() => { if (st.bottom) setBottom(st.bottom); renderTabs(); loadEditor(); draw(); });
 // for tests/browser.mjs. hold(true): typed text is not written until hold(false), so a test can change a file on both sides
 window.T = {
-  screen, get term() { return term; }, get ready() { return !!pty; }, get looks() { return looks; }, get look() { return document.documentElement.dataset.look; }, get cell() { return [charW, LINE]; },
+  screen, get term() { return term; }, get ready() { return !!pty; }, get looks() { return looks; }, get look() { return document.documentElement.dataset.look; }, get cell() { return [charW, LINE]; }, startup,
   tree: () => [...$("files").querySelectorAll("[data-path]")].map((el) => ({ path: el.dataset.path, dir: el.classList.contains("dir"), grey: el.dataset.grey || "" })),
   hold(on) { holding = on; if (!on) flush(); },
 };

@@ -44,15 +44,32 @@ const clean = (page) => { const bad = page.logs.filter((l) => /EXCEPTION|Content
 const statusLines = `(() => { const s = document.getElementById("state"), was = s.textContent; s.textContent = "a long line of status ".repeat(40); const cs = getComputedStyle(s);
   const n = Math.round((s.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)) / parseFloat(cs.lineHeight));
   const b = s.closest("header").getBoundingClientRect(), r = s.getBoundingClientRect(); s.textContent = was; return r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5 ? n : -n; })()`;
+// the longest message the page says (Run while a program runs) is shown whole, not cut
+const longestWhole = `(() => { const s = document.getElementById("state"), was = s.textContent;
+  s.textContent = "The terminal is busy with a program. End it (Stop, or Ctrl+C in the terminal), then press Run again"; const ok = s.scrollHeight <= s.clientHeight + 1; s.textContent = was; return ok; })()`;
+// the contrast of an element's text against the first background under it that is not see-through
+const ratioOf = (sel) => `(() => {
+  const px = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const rgb = (c) => { px.clearRect(0, 0, 1, 1); px.fillStyle = c; px.fillRect(0, 0, 1, 1); return [...px.getImageData(0, 0, 1, 1).data]; };
+  const lum = (c) => c.slice(0, 3).map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
+  let el = document.querySelector(${JSON.stringify(sel)}), bg;
+  for (let e = el; e && !bg; e = e.parentElement) { const c = rgb(getComputedStyle(e).backgroundColor); if (c[3] > 0) bg = c; }
+  const a = lum(rgb(getComputedStyle(el).color)), b = lum(bg);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); })()`;
+// a click in the middle of the element lands on it (the tests' click() is el.click(), which a covered button passes)
+const onTop = (page, id) => page.run(`(() => { const el = document.getElementById(${JSON.stringify(id)}), r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })()`);
+// no Latin Extended file has been fetched (a letter of both ranges, like œ, must come from the Latin file)
+const noExt = `performance.getEntriesByType("resource").every((r) => !/latin-ext/.test(r.name))`;
+const painted = `new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))).then(() => document.fonts.ready).then(() => true)`;
 // the lowest contrast of a program's colours in the terminal against its background: a folder of ls --color (bold, so
-// bright blue) and plain blue (xterm's own is 3.49:1 on B's terminal)
+// bright blue), plain blue (xterm's own is 3.49:1 on B's terminal) and grey (bright black, SGR 90: 1.87:1 in A)
 async function termRatio(page) {
-  await type(page, "mkdir -p blue.d; clear; ls --color=always -d blue.d; printf '\\033[34mplain.blue\\033[0m\\n'\r");
-  await page.wait(`[...document.querySelectorAll(".xterm-rows span")].some((s) => s.textContent === "plain.blue")`, 10000);
+  await type(page, "mkdir -p blue.d; clear; ls --color=always -d blue.d; printf '\\033[34mplain.blue\\033[0m \\033[90mgrey.text\\033[0m\\n'\r");
+  await page.wait(`[...document.querySelectorAll(".xterm-rows span")].some((s) => s.textContent === "grey.text")`, 10000);
   return page.run(`(() => {
     const lum = (rgb) => rgb.map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
     const bg = lum(T.term.options.theme.background.match(/[0-9a-f]{2}/gi).map((h) => parseInt(h, 16)));
-    return Math.min(...["blue.d", "plain.blue"].map((t) => {
+    return Math.min(...["blue.d", "plain.blue", "grey.text"].map((t) => {
       const fg = lum(getComputedStyle([...document.querySelectorAll(".xterm-rows span")].find((s) => s.textContent === t)).color.match(/\\d+/g).slice(0, 3).map(Number));
       return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
     }));
@@ -635,6 +652,13 @@ const SCENARIOS = {
       assert(ax.name.value === "Run" && (await page.run(`document.getElementById("run").getAttribute("aria-keyshortcuts")`)) === "F9", "Run's accessible name is " + JSON.stringify(ax.name.value));
       assert((await page.run(statusLines)) === 2, "a long status line does not take two lines");
       assert((await page.run(`document.querySelector("#tabs .tx").getBoundingClientRect().height`)) >= 24, "a tab's × is under 24 px (Lighthouse: target-size)");
+      // between the phone's layout and 1000 px the band has little room left for the status
+      await page.size(900, 800);
+      await page.wait(`document.documentElement.clientWidth === 900`);
+      assert((await page.run(statusLines)) === 2, "at 900 px a long status line does not take two lines in the band");
+      assert(await page.run(longestWhole), "at 900 px the longest message is cut");
+      await page.send("Emulation.clearDeviceMetricsOverride");
+      await page.wait(`document.documentElement.clientWidth > 1000`);
       const ratio = await termRatio(page);
       assert(ratio >= 4.5, "a folder's colour in the terminal is under 4.5:1: " + ratio.toFixed(2));
       // another distro's colours reach the terminal, and back
@@ -645,6 +669,8 @@ const SCENARIOS = {
       // Latin Extended: fetched only when such a letter shows, from the site itself
       const ext = `performance.getEntriesByType("resource").filter((r) => /latin-ext/.test(r.name))`;
       assert((await page.run(`${ext}.length`)) === 0, "a Latin Extended file was fetched with no such letter on the page");
+      await setCode(page, "echo 'œuvre ı'\n"); await page.run(painted);
+      assert(await page.run(noExt), "œ and ı (in both ranges) brought a Latin Extended file");
       await setCode(page, "echo 'árvíztűrő tükörfúrógép'\n");
       await page.wait(`${ext}.some((r) => /dm-mono-latin-ext-400/.test(r.name))`, 10000).catch(() => { throw new Error("ő did not bring DM Mono's Latin Extended file"); });
       // every face, loaded by hand: loaded, and from the site itself
@@ -681,6 +707,7 @@ const SCENARIOS = {
       await type(page, "echo before-$((6 * 7)); read x; echo got-$x\r"); await shows(page, "before-42");
       await click(page, "settings-btn");
       assert(await page.run(`document.getElementById("settings").open && document.querySelector('#settings input[value="b"]').checked`), "Settings did not open on the look in use");
+      assert(await page.run(`document.activeElement === document.querySelector('#settings input[value="b"]')`), "Settings did not open with the keyboard on the look in use: " + await page.run("document.activeElement.value || document.activeElement.tagName"));
       await page.run(`document.querySelector('#settings input[value="a"]').click()`);
       assert((await page.run("T.look")) === "a", "the look did not change at once");
       assert((await page.run(`getComputedStyle(document.body).backgroundColor`)) === "rgb(11, 34, 40)", "not the Tiles background");
@@ -695,6 +722,8 @@ const SCENARIOS = {
       // Latin Extended in A as in B: fetched only when such a letter shows, the text's font and the bar's
       const ext = (f) => page.run(`performance.getEntriesByType("resource").some((r) => /${f}-latin-ext-400/.test(r.name))`);
       assert(!(await ext("spline-sans-mono")) && !(await ext("martian-mono")), "a Latin Extended file of A was fetched with no such letter on the page");
+      await setCode(page, "echo 'œuvre ı'\n"); await page.run(painted);
+      assert(await page.run(noExt), "œ and ı (in both ranges) brought a Latin Extended file of A");
       await setCode(page, "echo 'árvíztűrő tükörfúrógép'\n");
       await page.wait(`performance.getEntriesByType("resource").some((r) => /spline-sans-mono-latin-ext-400/.test(r.name))`, 10000).catch(() => { throw new Error("ő did not bring Spline Sans Mono's Latin Extended file"); });
       await page.run(`document.getElementById("state").textContent = "tűrő.txt is not kept"`);
@@ -711,6 +740,16 @@ const SCENARIOS = {
       // the close event comes a task after the closing
       await page.wait(`document.activeElement.id === "settings-btn"`, 2000).catch(async () => { throw new Error("after Escape the keyboard is not on Settings: " + await page.run("document.activeElement.id || document.activeElement.tagName")); });
       await page.shot(shots + "look-a.png");
+      // the tab's × under the pointer stays readable; a key of the bar, a caption's button and a tool are where a click lands;
+      // the tools on the editor's bottom border leave its scrollbar free
+      const x = JSON.parse(await page.run(`JSON.stringify(document.querySelector("#tabs .on .tx").getBoundingClientRect())`));
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x.left + x.width / 2, y: x.top + x.height / 2 });
+      await page.wait(`document.querySelector("#tabs .on .tx").matches(":hover")`, 5000);
+      const hover = await page.run(ratioOf("#tabs .on .tx"));
+      assert(hover >= 4.5, "the tab's × under the pointer is " + hover.toFixed(2) + ":1");
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
+      for (const id of ["run", "new-file", "save-btn"]) assert(await onTop(page, id), id + " is covered: a click there does not reach it");
+      assert(await page.run(`document.querySelector(".tools").getBoundingClientRect().top >= document.getElementById("ed").getBoundingClientRect().bottom - 0.5`), "the editor's tools sit over its scrollbar");
       await type(page, "zz\r"); await shows(page, "got-zz");
       // as in B: a long status takes two lines of the bar, a program's colours stand at 4.5:1 on the tile
       assert((await page.run(statusLines)) === 2, "a long status line does not take two lines in the bar");
@@ -719,6 +758,7 @@ const SCENARIOS = {
       await type(page, "echo got-zz\r"); await shows(page, "got-zz");
       // and back to B: its background, the terminal's colours and font, the text still there
       await click(page, "settings-btn");
+      assert(await page.run(`document.activeElement === document.querySelector('#settings input[value="a"]') && document.activeElement.checked`), "Settings did not open with the keyboard on Tiles, the look in use");
       await page.run(`document.querySelector('#settings input[value="b"]').click()`);
       assert((await page.run(`getComputedStyle(document.body).backgroundColor`)) !== "rgb(11, 34, 40)" && (await page.run(`getComputedStyle(document.querySelector("header")).backgroundColor`)) === "rgb(123, 10, 50)", "B's colours did not come back");
       assert((await page.run(`T.term.options.theme.background`)).toLowerCase() === "#211a23", "the terminal did not get B's background back");
@@ -735,16 +775,30 @@ const SCENARIOS = {
       clean(page);
     } finally { await page.close(); s.close(); }
   },
-  // a font request that never ends keeps the terminal closed for at most 3 s; under reduced motion its cursor does not blink
+  // a font request that hangs keeps the terminal closed for at most 3 s; when the font comes at last, the terminal
+  // measures its cells again; under reduced motion its cursor does not blink
   async slowfont() {
     const s = await site(), page = await openPage("about:blank");
+    const held = [];
+    page.ws.addEventListener("message", (m) => { const d = JSON.parse(m.data); if (d.method === "Fetch.requestPaused") held.push(d.params.requestId); });
+    const dmLoaded = `[...document.fonts].some((f) => f.family.includes("DM Mono") && f.weight === "400" && f.status === "loaded")`;
+    // the terminal's cell against one cell of DM Mono 400, measured now
+    const cellOff = `(() => { const p = document.createElement("span"); p.style.cssText = "position: absolute; white-space: pre; font: 400 " + T.term.options.fontSize + "px 'DM Mono'"; p.textContent = "W".repeat(50); document.body.append(p);
+      const w = p.getBoundingClientRect().width / 50; p.remove(); return Math.abs(T.term._core._charSizeService.width - w); })()`;
     try {
       await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
-      await page.send("Fetch.enable", { patterns: [{ urlPattern: "*dm-mono-latin-400-normal.woff2*" }] });      // held, never answered
+      await page.send("Fetch.enable", { patterns: [{ urlPattern: "*dm-mono-latin-400-normal.woff2*" }] });      // held until the end
       await page.send("Page.navigate", { url: s.url });
-      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 20000).catch(() => { throw new Error("the terminal did not open while a font request hung"); });
-      assert(!(await page.run(`[...document.fonts].some((f) => f.family.includes("DM Mono") && f.weight === "400" && f.status === "loaded")`)), "the font came: this run proves nothing");
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000).catch(() => { throw new Error("the terminal did not open while a font request hung"); });
+      assert(!(await page.run(dmLoaded)), "the font came: this run proves nothing");
+      const [up, opened] = await page.run("T.startup");
+      assert(opened - up < 5000, `the terminal opened ${((opened - up) / 1000).toFixed(1)} s after the Linux was up`);
       assert((await page.run("T.term.options.cursorBlink")) === false, "the cursor blinks under reduced motion");
+      // the font comes late: the cells are measured again in it
+      assert((await page.run(cellOff)) > 0.05, "the fallback font's cell is DM Mono's: this run proves nothing");
+      for (const requestId of held) await page.send("Fetch.continueRequest", { requestId });
+      await page.wait(dmLoaded, 10000);
+      await page.wait(`${cellOff} < 0.05`, 5000).catch(async () => { throw new Error("the late font did not reach the terminal's cells: off by " + await page.run(cellOff)); });
       await click(page, "run"); await shows(page, "bash script.sh");
     } finally { await page.close(); s.close(); }
   },

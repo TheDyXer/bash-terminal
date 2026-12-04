@@ -157,7 +157,13 @@ dialog .fine { margin-top: 10px; color: var(--muted); font-size: 13px; }
 #settings input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 #ask form { display: flex; gap: 8px; align-items: center; }
 @media (prefers-reduced-motion: reduce) { .chip[data-kind="boot"]::before { animation: none; } }
-@media (max-width: 1000px) { .tabbar { flex-wrap: wrap; } }      /* the buttons go under the file tabs before they push them out */
+@media (max-width: 1000px) {
+  .tabbar { flex-wrap: wrap; }      /* the buttons go under the file tabs before they push them out */
+  /* the status on a row of its own under the band's keys: beside them two lines hold only the short messages */
+  .band { height: auto; min-height: 62px; flex-wrap: wrap; row-gap: 2px; padding: 8px 18px; }
+  .go { margin-left: auto; }
+  .state { order: 5; flex: 1 1 100%; }
+}
 
 /* ---------- phones: a narrow screen, or a low one that is touched. look.js says so (class phone on <html>). Both looks:
    on a phone A has B's arrangement in A's colours ---------- */
@@ -262,6 +268,7 @@ html.phone #files .row { min-height: 40px; }      /* a finger's row, in both loo
 [data-look="a"] #files .act { height: 22px; }
 /* the open tab: tmux's * as well as the colour */
 [data-look="a"] .tab.on .nm::after { content: "*"; content: "*" / ""; }
+[data-look="a"] .tx:hover { background: var(--soft); }      /* B's hover is nearly white: A's light × vanished on it */
 
 /* Three tiles side by side and tmux's bar at the bottom: where they fit, and not on a phone (Task 8: there A has B's
    arrangement in A's colours). The bar is the band, moved by order: the keyboard still meets it first. */
@@ -299,7 +306,7 @@ html.phone #files .row { min-height: 40px; }      /* a finger's row, in both loo
   [data-look="a"]:not(.phone) .tabs, [data-look="a"]:not(.phone) .tab.add, [data-look="a"]:not(.phone) .tools { z-index: 3; height: 21px; }
   [data-look="a"]:not(.phone) .tabs { grid-area: 1 / 1; margin: -11px 0 0 14px; gap: 6px; scrollbar-width: none; }
   [data-look="a"]:not(.phone) .tab.add { grid-area: 1 / 2; margin: -11px 0 0 6px; }
-  [data-look="a"]:not(.phone) .ed { grid-area: 2 / 1 / 3 / -1; }
+  [data-look="a"]:not(.phone) .ed { grid-area: 2 / 1 / 3 / -1; margin-bottom: 12px; }      /* its scrollbar above the tools */
   [data-look="a"]:not(.phone) .tools { grid-area: 3 / 1 / 4 / -1; justify-self: end; align-self: end; margin: 0 14px -11px 0; gap: 6px; padding: 0; }
   [data-look="a"]:not(.phone) .tab { gap: 2px; padding: 0 4px 0 8px; background: var(--wash); color: var(--muted); font: inherit; box-shadow: none; }
   [data-look="a"]:not(.phone) .tab.on, [data-look="a"]:not(.phone) .tab:hover { background: var(--wash); color: var(--ink); box-shadow: none; }
@@ -325,7 +332,7 @@ html.phone #files .row { min-height: 40px; }      /* a finger's row, in both loo
   .state[data-kind="err"] { border: 1px solid CanvasText; }
   #files [aria-current="true"] { border-left: 3px solid Highlight; }
   .ed:has(#src:focus-visible) { outline: 2px solid Highlight; outline-offset: -2px; }
-  #files .dir::before, .chip::before, .distros i { forced-color-adjust: none; background: CanvasText; }
+  #files .dir::before, #files .dir[data-path$=".sh"]::before, .chip::before, .distros i { forced-color-adjust: none; background: CanvasText; }      /* a folder named x.sh too */
   .chip[data-kind="off"]::before { background: none; box-shadow: inset 0 0 0 1.5px CanvasText; }
   [data-look="a"] #files .dir::before { background: none; }      /* A draws the tree's corner there, in borders */
   [data-look="a"] #files { --tree-line: CanvasText; }
