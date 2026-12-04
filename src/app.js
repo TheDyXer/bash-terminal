@@ -17,6 +17,7 @@ const READY = "Ready. Press Run (F9), or type in the terminal";
 const MISSING = "~/project is missing in the terminal: your files here were kept";
 const PUT_BACK = "~/project was missing in the terminal: your files were put back";
 const UNREADABLE = "~/project cannot be read in the terminal: your files here were kept";
+const PUT_BACK_FAILED = "Could not put your files back into ~/project:";
 const clashed = (path) => `${path} changed in the terminal while you typed: your text was kept`;
 const WHY = { size: "larger than 1 MB", binary: "not a text file", name: "its name has characters the page does not handle", full: "the project is over 5 MB" };
 const notKept = (path, why) => `${shown(path)} is not kept and cannot be opened here: use the terminal (${WHY[why]})`;
@@ -135,19 +136,15 @@ async function writeOut(path) {
     if (note.startsWith(failed)) say("");
   } catch (e) { say(`${failed} ${e && e.message || e}`, "err"); }
 }
-/** The Linux gets the files. known then holds them as they are there, before the terminal can change them: a file
- *  typed in from now on, and changed in the terminal too, is a clash; one only typed in is not. -> the listing after
- *  onlyNew: what is there by then stays (shell.restore). A file whose listed size is not the page's text's was not
- *  written by the page: it keeps the known it had, so the next look reads it (or calls it a clash when typed in). */
+/** The Linux gets the files. known then holds the ones written as they are there, before the terminal can change
+ *  them: a file typed in from now on, and changed in the terminal too, is a clash; one only typed in is not.
+ *  onlyNew: what is there by then stays (shell.restore); a file left alone keeps the known it had, so the next look
+ *  reads it like any file the terminal changed (or calls it a clash when typed in). -> { found: the listing after, wrote } */
 async function restore(list, onlyNew = false) {
-  await shell.restore(list, onlyNew);
-  const found = await shell.list(), sent = new Map(list.map((f) => [f.path, f.text])), bytes = new TextEncoder();
-  for (const e of found.entries) {
-    const t = sent.get(e.path);
-    if (!e.dir && typeof t === "string" && e.size === bytes.encode(t).length) known.set(e.path, { size: e.size, mtime: e.mtime, seen: found.now });
-  }
+  const wrote = new Set(await shell.restore(list, onlyNew)), found = await shell.list();
+  for (const e of found.entries) if (!e.dir && wrote.has(e.path)) known.set(e.path, { size: e.size, mtime: e.mtime, seen: found.now });
   folder = found.id;
-  return found;
+  return { found, wrote };
 }
 /** ~/project went missing in the terminal (removed, moved away, made again): that never means "these files were
  *  deleted". What the page has and the folder lacks goes back, with the page's text; what is listed is left to the
@@ -155,9 +152,9 @@ async function restore(list, onlyNew = false) {
 async function putBack(found) {
   const listed = new Set(found.entries.map((e) => e.path));
   const back = [...files].filter(([p]) => !listed.has(p)).map(([path, t]) => ({ path, text: t }));
-  const after = await restore(back, true);      // the terminal may be filling the folder right now: nothing there is overwritten
+  const { found: after, wrote } = await restore(back, true);      // the terminal may be filling the folder right now: nothing there is overwritten
   missing = false;
-  if (back.length) say(PUT_BACK); else if (note === MISSING) say("");
+  if (wrote.size) say(PUT_BACK); else if (note === MISSING || note.startsWith(PUT_BACK_FAILED)) say("");
   return after;
 }
 /** Before the page writes into ~/project: a folder that went missing gets the project back first. */
@@ -183,13 +180,19 @@ function flush() {
 async function look() {
   if (!shell) return;
   let found;
+  const lost = () => { if (!missing) { missing = true; say(MISSING); } };
   try {
     found = await shell.list();
-    if (missing || found.id !== folder) found = await putBack(found);
   } catch (e) {      // nothing here changes: a folder that cannot be listed never means "these files were deleted"
-    if (e && e.missing) { if (!missing) { missing = true; say(MISSING); } }
+    if (e && e.missing) lost();
     else { unreadable = true; if (!note) say(UNREADABLE); }      // said again while it holds; another note is never covered
     return;
+  }
+  if (missing || found.id !== folder) {
+    try { found = await putBack(found); } catch (e) {      // tried again at the next look: folder and missing are as they were
+      if (e && e.missing) lost(); else say(`${PUT_BACK_FAILED} ${e && e.message || e}`, "err");
+      return;
+    }
   }
   if (unreadable) { unreadable = false; if (note === UNREADABLE) say(""); }
   const why = kept(found.entries), at = new Map(found.entries.map((e) => [e.path, e]));

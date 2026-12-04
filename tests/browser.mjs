@@ -201,7 +201,8 @@ const SCENARIOS = {
     const said = (t) => page.wait(`document.getElementById("state").textContent.includes(${JSON.stringify(t)})`, 8000);
     // every file of the project is in the folder and in the tree
     const whole = async (tag) => {
-      await type(page, `until [ -f ~/project/lib/a.sh ]; do sleep 0.3; done; echo "[${tag}:$(cat ~/project/notes.txt)|$(cat ~/project/lib/a.sh)|$(head -c 9 ~/project/script.sh)]"\r`);
+      // the put-back writes one file after the other: wait for all three
+      await type(page, `until [ -f ~/project/lib/a.sh ] && [ -f ~/project/notes.txt ] && [ -f ~/project/script.sh ]; do sleep 0.3; done; echo "[${tag}:$(cat ~/project/notes.txt)|$(cat ~/project/lib/a.sh)|$(head -c 9 ~/project/script.sh)]"\r`);
       await shows(page, `[${tag}:note-one|lib-two|#!/bin/ba]`);
       await page.wait(`["script.sh", "notes.txt", "lib", "lib/a.sh"].every((p) => T.tree().some((e) => e.path === p))`, 8000);
     };
@@ -276,12 +277,36 @@ const SCENARIOS = {
     try {
       await type(page, "mkdir -m 000 d\r");
       await page.wait(`document.getElementById("state").textContent === ${JSON.stringify(UNREADABLE)}`, 8000);
-      await setCode(page, "echo typed-$((2 + 3))\n");
-      await page.wait(`document.getElementById("state").textContent !== ${JSON.stringify(UNREADABLE)}`, 8000);      // typing took the line away
+      // typing takes the line away: read in the same turn as the keystroke, before a look can say it again
+      const after = await page.run(`(() => { const ta = document.getElementById("src"); ta.value = "echo typed-$((2 + 3))\\n"; ta.dispatchEvent(new Event("input")); return document.getElementById("state").textContent; })()`);
+      assert(after !== UNREADABLE, "typing did not take the line away");
       await type(page, "until grep -q typed ~/project/script.sh; do sleep 0.2; done; echo written-$((1 + 1))\r"); await shows(page, "written-2");
       await page.wait(`document.getElementById("state").textContent === ${JSON.stringify(UNREADABLE)}`, 8000);
       await type(page, "chmod 755 d\r");
       await page.wait(`document.getElementById("state").textContent !== ${JSON.stringify(UNREADABLE)} && T.tree().some((e) => e.path === "d" && e.dir)`, 8000);
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // a put-back: (a) one that only makes a folder says nothing; (b) one that fails says its own line, and is tried again
+  async putback() {
+    const s = await site(), page = await ready(s.url);
+    try {
+      await type(page, "mkdir e lib; echo a > lib/a.sh\r");
+      await page.wait(`["e", "lib/a.sh"].every((p) => T.tree().some((e) => e.path === p))`, 8000);
+      // (a) the folder made again with everything but the empty folder e
+      await type(page, "cp -a ~/project ~/bak && rmdir ~/bak/e && mv ~/project ~/old && mv ~/bak ~/project && echo moved-$((3 * 3))\r");
+      await shows(page, "moved-9");
+      const n = await page.run("T.looks");
+      await page.wait(`T.looks >= ${n + 2}`, 10000);
+      assert(!(await state(page)).includes("put back"), "a put-back that wrote no file said so: " + await state(page));
+      await type(page, "ls -d ~/project/e && echo e-$((5 * 5))\r"); await shows(page, "e-25");
+      // (b) the folder made again with a file where a folder of the project goes
+      await type(page, "rm -rf ~/project ~/old; mkdir ~/project; echo f > ~/project/lib; echo fail-$((2 * 4))\r");
+      await shows(page, "fail-8");
+      await page.wait(`document.getElementById("state").textContent.startsWith("Could not put your files back into ~/project:")`, 8000);
+      await type(page, "rm ~/project/lib\r");
+      await page.wait(`document.getElementById("state").textContent.includes("your files were put back")`, 8000);
+      await type(page, `echo "[b:$(cat ~/project/lib/a.sh)]"\r`); await shows(page, "[b:a]");
       clean(page);
     } finally { await page.close(); s.close(); }
   },

@@ -140,10 +140,11 @@ test("restore: a fresh folder gets folders and files", async () => {
 
 test("restore that only adds: what is there stays as it is, what is missing is written", async () => {
   await vm.exec("sh", ["-c", 'rm -rf "$0" && mkdir -p "$0/dir.txt" && echo theirs > "$0/there.txt" && echo f > "$0/afile" && ln -s nowhere "$0/link.txt"', PROJECT]);
-  await shell.restore([
+  const wrote = await shell.restore([
     { path: "there.txt", text: "page\n" }, { path: "dir.txt", text: "page\n" }, { path: "link.txt", text: "page\n" },
     { path: "afile", text: null }, { path: "new.txt", text: "page\n" }, { path: "sub/n.txt", text: "n\n" },
   ], true);
+  assert.deepEqual(wrote, ["new.txt", "sub/n.txt"], "the paths written are not the missing files alone");
   const read = async (p) => new TextDecoder().decode(await shell.read(p));
   assert.equal(await read("there.txt"), "theirs\n", "a file that was there was overwritten");
   assert.equal(await read("new.txt"), "page\n");
@@ -153,7 +154,7 @@ test("restore that only adds: what is there stays as it is, what is missing is w
   assert.ok(entries.find((e) => e.path === "dir.txt").dir, "a folder in the way was touched");
   assert.equal((await vm.exec("readlink", ["link.txt"], { cwd: PROJECT })).stdout.trim(), "nowhere", "a link in the way was touched");
   // without the second argument it overwrites, as before
-  await shell.restore([{ path: "there.txt", text: "page\n" }]);
+  assert.deepEqual(await shell.restore([{ path: "there.txt", text: "page\n" }]), ["there.txt"]);
   assert.equal(await read("there.txt"), "page\n");
 });
 
