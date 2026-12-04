@@ -40,7 +40,7 @@ export const RECIPES = {
     install: `tar -C /rootfs/ubuntu -cf - --owner=0 --group=0 . | tar -C $R -xf - --keep-directory-symlink --no-overwrite-dir
       chroot $R apt-get update -q 2>&1 | tail -2
       DEBIAN_FRONTEND=noninteractive chroot $R apt-get install -y -q --no-install-recommends sudo tree curl ca-certificates procps less 2>&1 | tail -3
-      chroot $R apt-get clean; rm -rf $R/var/lib/apt/lists/*
+      chroot $R apt-get clean; rm -rf $R/var/lib/apt/lists/* $R/var/log/apt/*
       # the user's ~/.bashrc would set Ubuntu's prompt over kw-prompt.sh's: its two PS1 lines become no-ops, and a
       # change upstream fails the build
       b=$R/etc/skel/.bashrc; ps1="^    PS1='\\\${debian_chroot"

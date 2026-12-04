@@ -57,21 +57,28 @@ GPL-2.0-or-later, text in `image/mkfs/LICENSE`. Everything else in the repositor
 ### Before a pin changes: the signature
 
 A new pin in `image/recipes.mjs` is taken only from a checksum file whose signature was checked by hand (on Linux, or
-WSL Ubuntu), with the key named here by its full fingerprint.
+WSL Ubuntu), with the key named here by its full fingerprint. Before using a keyring, compare its key by itself:
+`gpg --show-keys --with-fingerprint KEYRING` must list the fingerprint named here (gpg prints it in groups of four).
+Then `gpgv` must say `Good signature` from that key, with no note that the key or the signature has expired or was
+revoked.
 
 **Ubuntu** (`ubuntu-base`): the release's `SHA256SUMS`, signed by "Ubuntu CD Image Automatic Signing Key (2012)
 <cdimage@ubuntu.com>", fingerprint `843938DF228D22F7B3742BC0D94AA3F0EFE21092`, from Ubuntu's own
-`ubuntu-archive-keyring.gpg` (package `ubuntu-keyring`):
+`ubuntu-archive-keyring.gpg` (package `ubuntu-keyring`, on Ubuntu and in Debian's archive). Elsewhere, fetch the one key
+by its fingerprint into a keyring of its own and use that file instead:
+`gpg --homedir "$(mktemp -d)" --keyserver hkps://keyserver.ubuntu.com --recv-keys 843938DF228D22F7B3742BC0D94AA3F0EFE21092`,
+then `gpg --homedir THAT_DIR --export 843938DF228D22F7B3742BC0D94AA3F0EFE21092 > ubuntu-cdimage.gpg`.
 
 ```
 U=https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release
 curl -fsSLO $U/SHA256SUMS && curl -fsSLO $U/SHA256SUMS.gpg
+gpg --show-keys --with-fingerprint /usr/share/keyrings/ubuntu-archive-keyring.gpg
 gpgv --keyring /usr/share/keyrings/ubuntu-archive-keyring.gpg SHA256SUMS.gpg SHA256SUMS
 grep ubuntu-base-26.04.1-base-arm64.tar.gz SHA256SUMS
 ```
 
-`gpgv` must say `using RSA key 843938DF228D22F7B3742BC0D94AA3F0EFE21092` and `Good signature`; the hash `grep` prints
-is the pin.
+`gpgv` must say `using RSA key 843938DF228D22F7B3742BC0D94AA3F0EFE21092` and `Good signature`; `grep` prints the hash,
+then ` *` and the file name (the `*` marks a binary file): that hash is the pin.
 
 **Fedora** (the container base): the release's `CHECKSUM` (a clear-signed file), signed by "Fedora (45)
 <fedora-45-primary@fedoraproject.org>", fingerprint `4F50A6114CD5C6976A7F1179655A4B02F577861E` (rsa4096, 2025-07-29;
@@ -79,6 +86,7 @@ fedoraproject.org/security lists it), from Fedora's key file `https://fedoraproj
 
 ```
 curl -fsSL https://fedoraproject.org/fedora.gpg | gpg --dearmor > fedora.gpg
+gpg --show-keys --with-fingerprint fedora.gpg
 U=https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Container/aarch64/images
 curl -fsSLO $U/Fedora-Container-45-1.4-aarch64-CHECKSUM
 gpgv --keyring ./fedora.gpg Fedora-Container-45-1.4-aarch64-CHECKSUM

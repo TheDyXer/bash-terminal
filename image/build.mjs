@@ -92,7 +92,9 @@ async function stage(id, d, image, dir) {
         chmod 755 $R/usr/local/sbin/kw-init $R/usr/local/sbin/poweroff $R/usr/local/sbin/halt $R/usr/local/sbin/reboot
         chmod 440 $R/etc/sudoers.d/kw-user
         echo ${id} > $R/usr/lib/kw-distro; echo unkernel > $R/etc/hostname
-        printf '127.0.0.1\\tlocalhost\\n127.0.1.1\\tunkernel\\n::1\\tlocalhost ip6-localhost ip6-loopback\\n' > $R/etc/hosts`);
+        printf '127.0.0.1\\tlocalhost\\n127.0.1.1\\tunkernel\\n::1\\tlocalhost ip6-localhost ip6-loopback\\n' > $R/etc/hosts
+        # no file in the new root that any user may write (one of ours laid early and not again keeps the checkout's 0777)
+        w=$(find $R -xdev -type f -perm -o+w | sed -n 1,20p); [ -z "$w" ] || { echo "files any user may write:"; echo "$w"; exit 1; }`);
     }
     // the checks, each one a failed build if it fails; and what the image holds, for image/packages/ID.txt
     await sh(`echo ${image} > $R/usr/lib/kw-image
@@ -154,13 +156,15 @@ function pack(id, first, tar, img) {
   // --sort=tar: data in the tar's order; --nofrag-first: the boot set keeps its tails with it; --MZ-front: every inode
   // and directory before the data, in as many blocks as mkfs says it needs when 1 is not enough (unkernel's two passes).
   const run = (front) => bash(`'${mkfs}' --quiet --tar=f -zzstd,level=15 -C131072 -Efragments --sort=tar --nofrag-first=${first} --MZ --MZ-front=${front} -L kwroot '${lx(img)}' '${lx(tar)}'`);
+  // mkfs's messages can name files the guest made: printable() before they reach the terminal
+  const failed = (e) => new Error(`${id}: mkfs.erofs failed: ` + printable(String(e.stderr).slice(-600)));
   rmSync(img, { force: true });
   try { run(1); }
   catch (e) {
     const need = /the metazone needs (\d+) blocks/.exec(String(e.stderr));
-    if (!need) throw new Error(`${id}: mkfs.erofs failed: ` + String(e.stderr).slice(-600));
+    if (!need) throw failed(e);
     rmSync(img, { force: true });
-    run(need[1]);
+    try { run(need[1]); } catch (e2) { throw failed(e2); }
   }
 }
 

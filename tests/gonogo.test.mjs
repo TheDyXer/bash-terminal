@@ -19,11 +19,6 @@ const ORIGIN = "http://gonogo.local";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const listen = (server) => new Promise((ok) => server.listen(0, "127.0.0.1", () => ok(server.address().port)));
 const plain = (s) => s.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
-let seen = "";
-const screen = () => seen;
-const until = async (what, ms) => {
-  for (const end = Date.now() + ms; !what(); await sleep(50)) if (Date.now() > end) throw new Error(`timed out after ${ms} ms; the terminal showed:\n${plain(seen).slice(-800)}`);
-};
 after(() => { setTimeout(() => process.exit(0), 200).unref(); });      // the kernel's worker threads keep Node alive otherwise
 
 test("idOf: os-release's ID, archarm is arch, anything else null", () => {
@@ -71,13 +66,18 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
       assert.equal(x.stdout, want, `${d.id}: ${what}. \`${c}\` gave ${said(x)}; expected stdout ${JSON.stringify(want)}`);
     };
 
+    // this test's own screen: a guest of the distro before that did not stop cannot write into it
+    let seen = "";
+    const screen = () => seen;
+    const until = async (what, ms) => {
+      for (const end = Date.now() + ms; !what(); await sleep(50)) if (Date.now() > end) throw new Error(`timed out after ${ms} ms; the terminal showed:\n${plain(seen).slice(-800)}`);
+    };
     let vm;
     const t0 = Date.now();
     try {
       vm = await createKernel({ distro: `http://127.0.0.1:${fport}/${d.id}.erofs`, memoryMiB: 512, net: wispBackend(`ws://127.0.0.1:${rport}/wisp/`, { headers: { Origin: ORIGIN } }) });
       // the login shell's prompt, as the page opens it
       const shell = new Shell(vm), pty = await shell.open(100, 30), dec = new TextDecoder();
-      seen = "";
       pty.output.pipeTo(new WritableStream({ write: (b) => { seen += dec.decode(b, { stream: true }); } })).catch(() => {});
       await until(() => plain(screen()).trimEnd().endsWith("⇒"), Math.max(0, 60000 - (Date.now() - t0))).catch((e) => { throw new Error(`${d.id}: no prompt within 60 s of the start: ${e.message}`); });
       const promptMs = Date.now() - t0, boot = sent();
