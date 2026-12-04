@@ -20,10 +20,11 @@ const assert = (ok, text) => { if (!ok) throw new Error(text); };
  *  (a path mounted on a folder that is not there is refused with a 404). */
 async function site(relay = true, mounts = {}) {
   if (LIVE) return { url: LIVE, close() {} };
-  const server = await serve(0, { "/": root + "dist/site", ...mounts });
+  const sent = { img: 0 };      // bytes of disk images the server sent
+  const server = await serve(0, { "/": root + "dist/site", ...mounts }, (path, n) => { if (path.startsWith("/img/")) sent.img += n; });
   const url = `http://127.0.0.1:${server.address().port}/`;
   if (relay) server.on("upgrade", createRelay({ origins: [url.slice(0, -1)], log: () => {} }).upgrade);
-  return { url, close() { server.closeAllConnections(); server.close(); } };
+  return { url, sent, close() { server.closeAllConnections(); server.close(); } };
 }
 /** The page, with the Linux up and its prompt in the terminal (the image's prompt is "~/project ⇒"). */
 async function ready(url, size) {
@@ -59,8 +60,10 @@ const statusLines = `(() => { const s = document.getElementById("state"), was = 
 const BUSY = "The terminal is busy. End its program (Stop or Ctrl+C), then press Run again";
 // run before a page's scripts: the distro and the browser bar's colour as the page is when <body> begins, before app.js
 const FIRST = `new MutationObserver((m, o) => { if (document.body) { o.disconnect(); window.first = document.documentElement.dataset.distro + " " + document.querySelector('meta[name="theme-color"]')?.content; } }).observe(document, { childList: true, subtree: true })`;
-const SWITCHING =["Starting Ubuntu: 11 MB the first time, kept for next time", "Ubuntu runs now. Installed programs and grey files stay behind."];
-const longestWhole =`(() => { const s = document.getElementById("state"), was = s.textContent, kind = s.dataset.kind;
+// run before a page's scripts: every text the status line shows, from the page's start
+const SAID = `window.said = []; new MutationObserver(() => { const s = document.getElementById("state"); if (s && s.textContent !== window.said.at(-1)) window.said.push(s.textContent); }).observe(document, { childList: true, subtree: true, characterData: true })`;
+const SWITCHING = ["Starting Ubuntu: 11 MB the first time, kept for next time", "Ubuntu runs now. Installed programs and grey files stay behind."];
+const longestWhole = `(() => { const s = document.getElementById("state"), was = s.textContent, kind = s.dataset.kind;
   s.textContent = ${JSON.stringify(BUSY)}; s.dataset.kind = "err"; const ok = s.scrollHeight <= s.clientHeight + 1; s.textContent = was; s.dataset.kind = kind; return ok; })()`;
 // where its status has a row of its own, the row does not change height with the message: true, or the editor's two tops
 const noJump = `(() => { const s = document.getElementById("state"), was = s.textContent, top = () => document.getElementById("ed").getBoundingClientRect().top;
@@ -784,7 +787,10 @@ const SCENARIOS = {
       await page.run(`document.querySelector("#tabs .on").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
       assert((await page.run(`document.querySelector("#tabs .rn").value`)) === "g.sh", "the tab's rename does not ask for the name alone");
       await page.run(`(() => { const i = document.querySelector("#tabs .rn"); i.value = "g2.sh"; i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
-      await page.wait(`T.tree().some((e) => e.path === "c/b/g2.sh")`, 8000);
+      await page.wait(`T.tree().some((e) => e.path === "c/b/g2.sh")`, 8000).catch(async (e) => {      // what the page was doing: a refused rename, or one that did not end
+        throw new Error(e.message + "\n" + await page.run(`JSON.stringify({ state: document.getElementById("state").textContent, tabs: [...document.querySelectorAll("#tabs .nm")].map((n) => n.textContent),
+          tree: T.tree().map((x) => x.path), editing: document.querySelectorAll(".rn").length })`));
+      });
       assert((await active()) === "tab c/b/g2.sh", "after a tab's rename the keyboard is on " + await active());
       // the one rename refuses another folder, whoever asks it
       await page.run(`document.querySelector("#tabs .on").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
@@ -1058,8 +1064,10 @@ const SCENARIOS = {
       await type(page, "cat mine.txt\r"); await shows(page, "kept");
       second = await page.tab(s.url);      // the same Chrome, so the same storage
       await second.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
-      const both = await second.run(`document.getElementById("notice").hidden ? "(no notice)" : document.getElementById("notice-text").textContent`);
-      assert(both.includes("The distro you used last (gentoo) is not offered here any more. This is Debian; your files are kept.") && both.includes("This project is open in another tab"), "two notices are not both on the bar: " + both);
+      // each on a line of its own, as the bar draws them
+      const both = await second.run(`document.getElementById("notice").hidden ? "(no notice)" : document.getElementById("notice-text").textContent`), lines = both.split("\n");
+      assert(lines.length === 2 && lines[0] === "The distro you used last (gentoo) is not offered here any more. This is Debian; your files are kept." && lines[1].startsWith("This project is open in another tab"), "two notices are not two lines of the bar: " + JSON.stringify(both));
+      assert(await second.run(`/^pre/.test(getComputedStyle(document.getElementById("notice-text")).whiteSpace)`), "the bar draws the two notices as one line");
       clean(page);
     } finally { await second?.close(); await page.close(); s.close(); }
   },
@@ -1125,17 +1133,35 @@ const SCENARIOS = {
   async everydistro() {
     const s = await site(), page = await ready(s.url), took = [];
     try {
-      await page.send("Page.addScriptToEvaluateOnNewDocument", { source: FIRST });
-      for (const id of ["ubuntu", "fedora", "arch", "alpine", "debian"]) {
-        const t0 = Date.now();
+      for (const source of [FIRST, SAID]) await page.send("Page.addScriptToEvaluateOnNewDocument", { source });
+      const OLD = "/img/alpine-000000000000.bin";      // an older Alpine image, kept whole and as a chunk: the first Alpine request removes both
+      const reload = async (id) => {
         await page.run(`window.oldPage = true; localStorage.setItem("bash.distro", ${JSON.stringify(id)}); location.reload()`);
         await page.wait("!window.oldPage && window.T && T.ready && T.screen().endsWith('⇒')", 180000).catch(async () => { throw new Error(`${id}: no prompt in 180 s; the page logged:\n${page.logs.slice(-10).join("\n")}`); });
+      };
+      const said = () => page.run("window.said.join(' | ')");
+      // the service worker's store of images no longer grows (two looks half a second apart agree)
+      const settled = `caches.open("bash-image-v1").then(async (c) => { const n = (await c.keys()).length; await new Promise((ok) => setTimeout(ok, 500)); return n > 0 && n === (await c.keys()).length; })`;
+      for (const id of ["ubuntu", "fedora", "arch", "alpine", "debian"]) {
+        const t0 = Date.now(), name = { ubuntu: "Ubuntu", fedora: "Fedora", arch: "Arch", alpine: "Alpine", debian: "Debian" }[id];
+        if (id === "alpine") await page.run(`caches.open("bash-image-v1").then((c) => Promise.all([c.put("${OLD}", new Response("old")), c.put("${OLD}?chunk=0", new Response("old"))]))`);
+        await reload(id);
         took.push(`${id} ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+        // the first start says what it fetches (Debian started before this loop)
+        const first = id === "debian" ? "Starting Debian…" : new RegExp(`^Starting ${name}: \\d+ MB the first time, kept for next time$`);
+        assert((await page.run("window.said")).some((t) => (typeof first === "string" ? t === first : first.test(t))), `${id}: the status line never said how it starts: ${await said()}`);
+        if (id === "alpine") assert(!(await page.run(`caches.open("bash-image-v1").then(async (c) => (await c.keys()).some((r) => r.url.includes("alpine-000000000000")))`)), "an older Alpine image is still kept");
+        // kept: the next start fetches no byte of the image
+        await page.wait(settled, 30000);
+        const before = s.sent?.img;
+        await reload(id);
+        if (!LIVE) assert(s.sent.img === before, `${id}: the second start fetched ${s.sent.img - before} bytes of the image: it is not kept`);
+        assert((await page.run("window.said")).includes(`Starting ${name}…`), `${id}: the second start did not say it plainly: ${await said()}`);
         assert((await page.run("T.distro")) === id, `T.distro is not ${id}`);
         assert((await page.run("document.documentElement.dataset.distro")) === id, `data-distro is not ${id}`);
         // the remembered distro's colours from the first paint, the browser's bar too
         assert((await page.run(`window.first === "${id} " + getComputedStyle(document.documentElement).getPropertyValue("--band").trim()`)), `${id}: the page did not start in its colours: ` + await page.run("window.first"));
-        const chip =await page.run(`document.getElementById("engine").textContent`), name = { ubuntu: "Ubuntu", fedora: "Fedora", arch: "Arch", alpine: "Alpine", debian: "Debian" }[id];
+        const chip = await page.run(`document.getElementById("engine").textContent`);
         assert(chip.startsWith(name + " ") && / · bash 5\.\d+\.\d+$/.test(chip), `${id}: the chip does not say what runs: ${JSON.stringify(chip)}`);
         assert(await page.run(`JSON.parse(localStorage.getItem("bash.started")).includes(${JSON.stringify(id)})`), `${id}: bash.started does not have it`);
         assert(await page.run(`document.getElementById("notice").hidden`), `${id}: a notice: ` + await page.run(`document.getElementById("notice-text").textContent`));

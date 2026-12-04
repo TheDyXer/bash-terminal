@@ -53,12 +53,13 @@ function saveState() { if (!keeps) return; try { localStorage.setItem(STATE, JSO
 // the line is cut to the band's width: the whole text is its title too
 function setState(text, kind) { if ($("state").textContent !== text) $("state").textContent = $("state").title = text; $("state").dataset.kind = kind || "idle"; }
 function chip(text, kind) { $("engine").textContent = text; $("engine").dataset.kind = kind; }
-// One bar for every notice: one that comes while another is shown goes after it, so none hides another (the other
-// tab's least of all); closed, the next one starts it anew. The reload key stays while a notice that wants it is there.
+// One bar for every notice: one that comes while another is shown goes on a line of its own after it, so none hides
+// another (the other tab's least of all); closed, the next one starts it anew. The reload key stays while a notice
+// that wants it is there.
 function notice(text, reload) {
   const now = $("notice").hidden ? "" : $("notice-text").textContent;
-  if (now.includes(text)) return;
-  $("notice-text").textContent = now ? now + " " + text : text;
+  if (now.split("\n").includes(text)) return;
+  $("notice-text").textContent = now ? now + "\n" + text : text;
   if (reload || !now) $("notice-do").hidden = !reload;
   $("notice").hidden = false;
 }
@@ -679,6 +680,8 @@ let chosen = "", starting = "", picking = false;      // what the picker shows; 
 const remembered = (key) => { try { return localStorage.getItem(key); } catch { return null; } };      // storage switched off: nothing remembered
 const remember = (key, value) => { try { localStorage.setItem(key, value); } catch { /* storage switched off: kept for this visit only */ } };
 const startedIds = () => { try { return [JSON.parse(remembered(STARTED))].flat().filter((s) => typeof s === "string"); } catch { return []; } };
+// the status line while a distro starts; one the build has no image for gets the plain line, and start() says why it did not start
+const startLine = (d) => startText(d, !startedIds().includes(d.id) && IMAGES[d.id]?.start > 0, IMAGES[d.id]?.start);
 
 // ---------- the distro picker: five buttons in a wide band, one menu in a narrower one (style.css shows one of them) ----------
 $("distros").insertAdjacentHTML("afterbegin", DISTROS.map((d) =>
@@ -719,7 +722,7 @@ async function switchTo(id) {
     clearTimeout(flushTimer);
     await Promise.all([...dirty].filter((p) => typeof files.get(p) === "string").map((p) => keep(p, files.get(p))));
     if (shell && linked) await serial(look);
-    say(startText(distro, !startedIds().includes(id), IMAGES[id].start));
+    say(startLine(distro));
     // nothing of the page reaches the old Linux from here on; what the chain still does there ends before it stops
     linked = false; shell = pty = null;
     await serial(() => {});
@@ -736,7 +739,7 @@ async function boot() {
   chosen = starting = id;
   document.documentElement.dataset.distro = id;
   showPicker();
-  if (!note) setState(startText(distro, !startedIds().includes(id), IMAGES[id].start), "wait");
+  if (!note) setState(startLine(distro), "wait");
   await keepDownloads();
   await start(id, "");
 }

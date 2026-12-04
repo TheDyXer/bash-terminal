@@ -1,7 +1,8 @@
 // Service worker of bash.colombus.fun (the one of cc.colombus.fun, its sister site). Two jobs:
 //   1. Keep what was downloaded. The disk image is read in pieces (HTTP Range), and a browser's own cache does
 //      not keep such answers, so without this every visit would fetch the same megabytes again. Here each piece is
-//      stored as fixed 256 KiB chunks (the loader's own unit) and a later request is answered from them.
+//      stored as fixed 256 KiB chunks (the loader's own unit) and a later request is answered from them. A small
+//      image, fetched whole, is kept whole.
 //   2. Work without a network after a visit: the page, its scripts and the kernel are kept too.
 // Everything it touches is a GET to this site (the terminal's internet is a WebSocket, and analytics are left alone).
 // Whatever goes wrong in here falls back to the plain network.
@@ -26,8 +27,8 @@ async function stored(path) {
     const cache = await caches.open(CHUNKS), set = new Set();
     for (const req of await cache.keys()) {
       const u = new URL(req.url);
-      // chunks of an older image of the same distro are of no use to anyone; the other distros' stay
-      if (u.pathname !== path) { if (kind(u.pathname) === kind(path)) await cache.delete(req); } else set.add(+u.searchParams.get("chunk"));
+      // chunks or the whole of an older image of the same distro are of no use to anyone; the other distros' stay
+      if (u.pathname !== path) { if (kind(u.pathname) === kind(path)) await cache.delete(req); } else if (u.searchParams.has("chunk")) set.add(+u.searchParams.get("chunk"));
     }
     have.set(path, set);
   }
@@ -36,7 +37,8 @@ async function stored(path) {
 
 async function image(request, url) {
   const m = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get("Range") || "");
-  if (!m) return fetch(request);                                   // a whole-file or open-ended request: not ours to split
+  if (!m) return request.headers.has("Range") ? fetch(request) : whole(request, url.pathname);      // an open-ended range: not ours to split
+
   const start = +m[1], end = +m[2], path = url.pathname;
   const first = Math.floor(start / CHUNK), last = Math.floor(end / CHUNK);
   const set = await stored(path), cache = await caches.open(CHUNKS);
@@ -61,6 +63,17 @@ async function image(request, url) {
     }
   }
   return fromNetwork(request, path, start, end, set, cache);
+}
+
+// An image of 16 MiB or less is fetched whole, without a Range: kept whole, under its path. Only a complete 200 is
+// stored (a body cut short makes cache.put fail).
+async function whole(request, path) {
+  await stored(path);      // an older image of the same distro goes, as for chunks
+  const cache = await caches.open(CHUNKS), hit = await cache.match(path);
+  if (hit) return hit;
+  const response = await fetch(request);
+  if (response.status === 200) cache.put(path, response.clone()).catch(() => {});
+  return response;
 }
 
 // the network's answer goes to the page as it arrives; a copy is cut into chunks and stored on the side

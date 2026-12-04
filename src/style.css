@@ -52,7 +52,7 @@ kbd { margin-left: 6px; font: 500 11px var(--mono); }
 
 .notice { flex: none; display: flex; align-items: center; gap: 10px; margin: 12px 12px 0; padding: 8px 8px 8px 16px; border: 1px solid var(--rule); border-radius: 12px;
   background: var(--paper); box-shadow: inset 4px 0 var(--accent); font-size: 13.5px; }
-.notice p { flex: 1; margin: 0; }
+.notice p { flex: 1; margin: 0; white-space: pre-line; }      /* each notice on a line of its own */
 
 /* ---------- the two cards ---------- */
 #app { flex: 1; min-height: 0; display: grid; grid-template-columns: 252px minmax(0, 1fr); gap: 12px; padding: 12px; }

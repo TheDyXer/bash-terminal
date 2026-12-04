@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DISTROS, DEFAULT, idOf, pick, chipText, memoryNote, startText } from "../src/distros.js";
-// /etc/os-release of each image as built (cat in the booted image), whole
+// /etc/os-release of each image as built (cat in the booted image), whole but Fedora's (its URL and support lines left out)
 const OS = {
   debian: 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nNAME="Debian GNU/Linux"\nVERSION_ID="13"\nVERSION="13 (trixie)"\nVERSION_CODENAME=trixie\nDEBIAN_VERSION_FULL=13.7\nID=debian\nHOME_URL="https://www.debian.org/"\nSUPPORT_URL="https://www.debian.org/support"\nBUG_REPORT_URL="https://bugs.debian.org/"\n',
   ubuntu: 'PRETTY_NAME="Ubuntu 26.04.1 LTS"\nNAME="Ubuntu"\nVERSION_ID="26.04"\nVERSION="26.04.1 LTS (Resolute Raccoon)"\nVERSION_CODENAME=resolute\nID=ubuntu\nID_LIKE=debian\nHOME_URL="https://www.ubuntu.com/"\nSUPPORT_URL="https://help.ubuntu.com/"\nBUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/"\nPRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy"\nUBUNTU_CODENAME=resolute\nLOGO=ubuntu-logo\n',
@@ -30,10 +30,18 @@ test("pick: the remembered distro, or Debian and what was remembered", () => {
   assert.deepEqual(pick(null), { id: "debian", gone: null });
   assert.deepEqual(pick("gentoo"), { id: "debian", gone: "gentoo" });
   assert.deepEqual(pick("<img src=x>"), { id: "debian", gone: "it" });
+  // near misses: only an id itself is a distro
+  assert.deepEqual(pick("deb"), { id: "debian", gone: "deb" });
+  assert.deepEqual(pick("constructor"), { id: "debian", gone: "constructor" });
+  assert.deepEqual(pick("Debian"), { id: "debian", gone: "it" });
+  assert.deepEqual(pick(" debian"), { id: "debian", gone: "it" });
+  assert.deepEqual(pick(""), { id: "debian", gone: null });
 });
 
 test("memoryNote: only Fedora, only under 320000 kB", () => {
   assert.equal(memoryNote("fedora", 375808), "");
+  assert.equal(memoryNote("fedora", 320000), "");
+  assert.ok(memoryNote("fedora", 319999));
   assert.equal(memoryNote("fedora", 246784), "This browser gave the Linux too little memory for dnf: installing programs does not work here. Everything else does.");
   assert.equal(memoryNote("debian", 246784), "");
 });

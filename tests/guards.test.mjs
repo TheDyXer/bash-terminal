@@ -1,12 +1,14 @@
 // image/guards.mjs: what the build takes from its guest, tried with what a hostile install script could leave there
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createKernel } from "unkernel";
-import { ACCOUNTS, local, packageList, printable, stagedTar } from "../image/guards.mjs";
+import { ACCOUNTS, local, packageList, passed, printable, stagedTar } from "../image/guards.mjs";
+
+after(() => { setTimeout(() => process.exit(0), 200).unref(); });      // the kernel's worker threads keep Node alive otherwise
 
 test("local: this PC, the LAN and anything that is not a dotted quad are refused; the internet is not", () => {
   for (const ip of ["0.0.0.0", "10.1.2.3", "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1",
@@ -78,26 +80,31 @@ test("ACCOUNTS: an image with a password, a hash or an odd account file fails th
   // the build guest's awk (mawk) is the one of unkernel's Debian: out/debian.erofs has it too
   const vm = await createKernel({ distro: fileURLToPath(new URL("../out/debian.erofs", import.meta.url)), memoryMiB: 256 });
   const HASH = "$6$salt$NOTSHOWN", good = "root:*:20000:0:99999:7:::\nuser:!:20000::::::\n";
-  const accounts = async (shadow, gshadow = "root:*::\n") => {
-    const r = await vm.exec("sh", ["-c", `rm -rf /tmp/t && mkdir -p /tmp/t/etc && cd /tmp/t/etc && printf %s "$1" > shadow && printf 'root:x:0:0::/root:/bin/sh\\n' > passwd
+  // shadow "LINK": a link to a good file; opasswd: the text of etc/security/opasswd (undefined: there is none)
+  const accounts = async (shadow, gshadow = "root:*::\n", opasswd) => {
+    const r = await vm.exec("sh", ["-c", `rm -rf /tmp/t && mkdir -p /tmp/t/etc && cd /tmp/t/etc && printf 'root:x:0:0::/root:/bin/sh\\n' > passwd
+      if [ "$1" = LINK ]; then printf 'root:*:1::::::\\n' > real && ln -s real shadow; else printf %s "$1" > shadow; fi
       if [ "$2" = DIR ]; then mkdir gshadow; else printf %s "$2" > gshadow; fi
-      R=/tmp/t exec bash -eo pipefail -c "$3"`, "sh", shadow, gshadow, ACCOUNTS]);
+      if [ "$4" != NONE ]; then mkdir security && printf %s "$4" > security/opasswd; fi
+      R=/tmp/t exec bash -eo pipefail -c "$3"`, "sh", shadow, gshadow, ACCOUNTS, opasswd ?? "NONE"]);
     assert.ok(!(r.stdout + r.stderr).includes("NOTSHOWN"), `a hash in the build's log: ${r.stdout}${r.stderr}`);
     return r;
   };
   try {
     const ok = await accounts(good);
     assert.deepEqual([ok.exitCode, ok.stdout], [0, "no password in shadow, passwd or gshadow; no backups\n"], ok.stderr);
-    for (const [what, shadow, gshadow] of [["a hash", good.replace("root:*", `root:${HASH}`)], ["an account with no name", good + `:${HASH}:1::::::\n`],
-      ["a line without a colon", good + HASH + "\n"], ["a group password", good, `wheel:${HASH}::\n`], ["gshadow a folder", good, "DIR"]]) {
-      const r = await accounts(shadow, gshadow);
+    const empty = await accounts(good, undefined, "");      // an empty etc/security/opasswd holds nothing
+    assert.deepEqual([empty.exitCode, empty.stdout], [0, "no password in shadow, passwd or gshadow; no backups\n"], empty.stderr);
+    for (const [what, shadow, gshadow, opasswd] of [["a hash", good.replace("root:*", `root:${HASH}`)], ["an account with no name", good + `:${HASH}:1::::::\n`],
+      ["a line without a colon", good + HASH + "\n"], ["a group password", good, `wheel:${HASH}::\n`], ["gshadow a folder", good, "DIR"],
+      ["an account whose name is a hash", good + `${HASH}::1::::::\n`], ["shadow a link", "LINK"], ["an old password in opasswd", good, undefined, `user:1000:1:${HASH}\n`]]) {
+      const r = await accounts(shadow, gshadow, opasswd);
       assert.equal(r.exitCode, 1, `${what}: exit ${r.exitCode}, ${r.stdout}${r.stderr}`);
-      assert.match(r.stdout, /^(a password or a backup in the image: |shadow, passwd or gshadow is not a file)/, what);
+      assert.match(r.stdout, /^(a password or a backup in the image: |shadow, passwd or gshadow is (not a file|a link)|etc\/security\/opasswd is not empty)/, what);
     }
   } finally {
     vm.write("poweroff\n");
     await Promise.race([vm.exited, new Promise((ok) => setTimeout(ok, 8000))]);
-    setTimeout(() => process.exit(0), 200).unref();      // the kernel's worker threads keep Node alive otherwise
   }
 });
 
@@ -106,4 +113,15 @@ test("printable: the guest's text loses its control characters, keeps lines, tab
   assert.equal(printable("\x1b]0;title\x07\x1b[2J\rx\x00\x7f\x9b31m"), "]0;title[2Jx31m");
   // every control code, C0, DEL and C1, but tab and newline
   for (let c = 0; c <= 0x9f; c++) if ((c < 0x20 || c >= 0x7f) && c !== 9 && c !== 10) assert.equal(printable("a" + String.fromCharCode(c) + "b"), "ab", `code 0x${c.toString(16)}`);
+});
+
+test("passed: build.mjs takes an image only with a pass of its go/no-go test for these very bytes", () => {
+  const header = { id: "alpine-20261204" }, good = { image: "alpine-20261204", ready: 7495680, sha256: "ab12" };
+  assert.equal(passed(header, good, "ab12"), "");
+  assert.equal(passed(header, null, "ab12"), "it has no go/no-go record (out/ID.json)");
+  assert.equal(passed(header, { ...good, image: "alpine-20261203" }, "ab12"), "its go/no-go record is of another image");
+  assert.equal(passed(null, good, "ab12"), "its go/no-go record is of another image");
+  assert.equal(passed(header, { ...good, ready: undefined }, "ab12"), "its last go/no-go run did not pass, or did not finish");
+  assert.equal(passed(header, { ...good, sha256: undefined }, "ab12"), "its pass is of other bytes");
+  assert.equal(passed(header, good, "cd34"), "its pass is of other bytes");
 });

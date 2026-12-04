@@ -15,7 +15,7 @@ Live: https://bash.colombus.fun/ · Source: https://github.com/TheDyXer/bash-ter
 ```
 npm install --ignore-scripts
 npm run images           # out/ID.erofs of every distro in src/distros.js, built by image/build.mjs in an unkernel guest (on Windows: needs WSL with Ubuntu)
-npm run test:distros     # the go/no-go of each image (needs the internet); it notes in out/ID.json what a first start fetches
+npm run test:distros     # the go/no-go of each image (needs the internet); a pass notes in out/ID.json what a first start fetches and the image's SHA-256, a failed run takes the pass away
 npm run build            # dist/site, with every distro's image (only images that passed the go/no-go)
 npm test                 # Node: the guest side and every example on the real image, and the relay's limits
 npm run test:browser     # headless Chrome on the built site; BASH_URL=https://bash.colombus.fun/ for the live one

@@ -7,6 +7,7 @@ import { cpSync, mkdirSync, rmSync, existsSync, readFileSync, readdirSync, write
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { readHeader } from "./image/header.mjs";
+import { passed } from "./image/guards.mjs";
 import { DEFAULT, DISTROS } from "./src/distros.js";
 
 const root = fileURLToPath(new URL("./", import.meta.url));
@@ -20,12 +21,13 @@ const uk = root + "node_modules/unkernel/", version = versionOf("unkernel");
 // every offered distro's image; IMAGES tells the page where each is and what its first start fetches: the bytes
 // the go/no-go test measured up to "Ready" for this very image (out/ID.json), so only a tested image is built in
 const images = DISTROS.map((d) => {
-  const bytes = readFileSync(root + `out/${d.id}.erofs`), header = readHeader(bytes);
+  const bytes = readFileSync(root + `out/${d.id}.erofs`), hash = sha(bytes);
   let record = null;
-  try { record = JSON.parse(readFileSync(root + `out/${d.id}.json`, "utf8")); } catch { /* said below */ }
-  if (!header || record?.image !== header.id || !(record.ready > 0)) throw new Error(`out/${d.id}.erofs has not passed its go/no-go test: DISTRO=${d.id} npm run test:distros`);
-  return { id: d.id, bytes, file: `img/${d.id}-${sha(bytes).slice(0, 12)}.bin`, start: record.ready };
+  try { record = JSON.parse(readFileSync(root + `out/${d.id}.json`, "utf8")); } catch { /* passed() says so */ }
+  return { id: d.id, bytes, file: `img/${d.id}-${hash.slice(0, 12)}.bin`, start: record?.ready, why: passed(readHeader(bytes), record, hash) };
 });
+const untested = images.filter((i) => i.why);
+if (untested.length) throw new Error(`not built, an image has not passed its go/no-go test: ${untested.map((i) => `out/${i.id}.erofs: ${i.why}`).join("; ")}. Run the test of all five: npm run test:distros`);
 const IMAGES = Object.fromEntries(images.map((i) => [i.id, { path: "/" + i.file, start: i.start }]));
 const ukDir = `vendor/unkernel-${version}/`, kernelFile = ukDir + "kernel.bin";
 mkdirSync(site + ukDir + "_chunks", { recursive: true });
@@ -70,7 +72,7 @@ cpSync(uk + "dist/unkernel.wasm", site + kernelFile);
 for (const f of ["LICENSE", "LICENSE-MIT", "THIRD-PARTY.md"]) cpSync(uk + f, site + ukDir + f + (f.endsWith(".md") ? "" : ".txt"));
 for (const i of images) writeFileSync(site + i.file, i.bytes);
 
-// image and bytes: the default distro's, as before (the deploy script's status reads them)
+// image and bytes: the default distro's, in the shape version.json had with one image (a reader of that shape finds them)
 const def = images.find((i) => i.id === DEFAULT);
 writeFileSync(site + "version.json", JSON.stringify({ built: new Date().toISOString(), page: id, unkernel: version, image: def.file, bytes: def.bytes.length,
   images: Object.fromEntries(images.map((i) => [i.id, i.file])) }) + "\n");

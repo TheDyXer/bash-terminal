@@ -1,11 +1,12 @@
 // The go/no-go of each distro's image: a distro is offered only while its test passes. npm run test:distros
 // (DISTRO=alpine runs one). Needs out/ID.erofs (npm run images ID) and the internet: the guest boots from the image
 // served over HTTP as the page fetches it, and through the repo's own relay it fetches https://example.com/ and
-// installs one package from its distro's mirrors. A distro that passes gets the bytes its first start fetched in
-// out/ID.json ("ready"), which build.mjs needs.
+// installs one package from its distro's mirrors. A run takes the earlier pass out of out/ID.json first; a distro
+// that passes gets the bytes its first start fetched ("ready") and the image's SHA-256 there, which build.mjs needs.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createKernel, wispBackend } from "unkernel";
@@ -38,8 +39,12 @@ test("idOf: os-release's ID, archarm is arch, anything else null", () => {
 if (process.env.DISTRO && !DISTROS.some((d) => d.id === process.env.DISTRO)) throw new Error(`DISTRO=${process.env.DISTRO} is not in src/distros.js (it has: ${DISTROS.map((d) => d.id).join(", ")})`);
 for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.env.DISTRO)) {
   test(`${d.id}: go/no-go`, { timeout: 600000 }, async () => {
-    const file = fileURLToPath(new URL(`../out/${d.id}.erofs`, import.meta.url));
+    const file = fileURLToPath(new URL(`../out/${d.id}.erofs`, import.meta.url)), json = fileURLToPath(new URL(`../out/${d.id}.json`, import.meta.url));
     assert.ok(existsSync(file), `out/${d.id}.erofs is missing: npm run images ${d.id}`);
+    // the pass of an earlier run goes first: a run that fails or is cut off leaves none (build.mjs refuses the image)
+    let record = null;
+    try { record = JSON.parse(readFileSync(json, "utf8")); } catch { /* none: build.mjs refuses it as it is */ }
+    if (record) { delete record.ready; delete record.sha256; writeFileSync(json, JSON.stringify(record, null, 2) + "\n"); }
 
     // the image, as the site serves it: Range answers, every byte sent counted
     const fd = openSync(file, "r"), size = fstatSync(fd).size;
@@ -159,12 +164,13 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
       const probe = await sh(`command -v ${d.probe}`);
       assert.match(probe, new RegExp(`/${d.probe}\\n$`), `${d.id}: \`${d.install}\` said 0, but \`command -v ${d.probe}\` gave ${JSON.stringify(probe)}`);
 
-      // what a first visit fetched up to "Ready" goes into out/ID.json: build.mjs gives it to the page ("N MB the first time")
-      const head = Buffer.alloc(128), json = fileURLToPath(new URL(`../out/${d.id}.json`, import.meta.url));
+      // the pass, with what a first visit fetched up to "Ready" (build.mjs gives it to the page: "N MB the first time")
+      // and the SHA-256 of the bytes that passed, so build.mjs takes no other image
+      const head = Buffer.alloc(128);
       readSync(fd, head, 0, 128, 0);
-      const record = JSON.parse(readFileSync(json, "utf8"));
-      assert.equal(record.image, readHeader(head)?.id, `${d.id}: out/${d.id}.json is not the record of out/${d.id}.erofs`);
-      writeFileSync(json, JSON.stringify({ ...record, ready }, null, 2) + "\n");
+      assert.equal(record?.image, readHeader(head)?.id, `${d.id}: out/${d.id}.json is not the record of out/${d.id}.erofs`);
+      const sha256 = createHash("sha256").update(readFileSync(file)).digest("hex");
+      writeFileSync(json, JSON.stringify({ ...record, ready, sha256 }, null, 2) + "\n");
       // the README's table comes from these lines
       console.log(`${d.id}: image ${mib(size)} MiB, boot fetch ${mib(boot)} MiB, ${promptMs} ms to the prompt, ${afterKiB} KiB after the prompt in ${afterRequests} requests, ${readyMs} ms to ready, install ${installMs} ms`);
     } finally {

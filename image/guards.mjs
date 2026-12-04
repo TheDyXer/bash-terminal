@@ -36,18 +36,31 @@ export function stagedTar(id, dir, max = 4 * 1024 * MiB) {
 
 // The image is public: no account keeps a password or its hash (shadow(5): "!", "*", "!*" and "!!" are no password;
 // a "!" before a hash only locks it), passwd has none in its second field, gshadow has no group password, and the
-// backups the account tools left (the state before their last edit) are gone. Shell text for the build guest, with
-// $R the image's tree. A bad line is named by its number and account name, never a field: "7:" for an account with
-// no name, "7:?" for a line without a colon (its one field could be a hash). An empty line holds nothing.
-// Each file is a plain file (gshadow may be missing): some awks skip a folder without failing.
-export const ACCOUNTS = `[ -f $R/etc/shadow ] && [ -f $R/etc/passwd ] && { [ -f $R/etc/gshadow ] || [ ! -e $R/etc/gshadow ]; } || { echo "shadow, passwd or gshadow is not a file"; exit 1; }
-      s=$(awk -F: 'NF && $2 !~ /^(!|[*]|![*]|!!)$/ { print NR ":" (NF > 1 ? $1 : "?") }' $R/etc/shadow)
-      p=$(awk -F: 'NF && $2 != "x" { print NR ":" (NF > 1 ? $1 : "?") }' $R/etc/passwd)
-      g=$(if [ -f $R/etc/gshadow ]; then awk -F: 'NF && $2 != "" && $2 !~ /^(!|[*]|![*]|!!)$/ { print NR ":" (NF > 1 ? $1 : "?") }' $R/etc/gshadow; fi)
+// backups the account tools left (the state before their last edit) are gone, and so are old passwords
+// (etc/security/opasswd: missing or empty). Shell text for the build guest, with $R the image's tree. A bad line is
+// named by its number, and by its account name only when that looks like a name: "7:?" for any other (no name, a line
+// without a colon, a name that could be a hash). An empty line holds nothing. Each file is a plain file, not a link
+// (gshadow may be missing): some awks skip a folder without failing, and a link could point out of the image.
+export const ACCOUNTS = `for f in shadow passwd gshadow; do [ ! -L $R/etc/$f ] || { echo "shadow, passwd or gshadow is a link"; exit 1; }; done
+      [ -f $R/etc/shadow ] && [ -f $R/etc/passwd ] && { [ -f $R/etc/gshadow ] || [ ! -e $R/etc/gshadow ]; } || { echo "shadow, passwd or gshadow is not a file"; exit 1; }
+      [ ! -L $R/etc/security/opasswd ] && [ ! -s $R/etc/security/opasswd ] || { echo "etc/security/opasswd is not empty (old passwords)"; exit 1; }
+      s=$(awk -F: 'NF && $2 !~ /^(!|[*]|![*]|!!)$/ { print NR ":" (NF > 1 && $1 ~ /^[a-z_][a-z0-9_.-]*$/ ? $1 : "?") }' $R/etc/shadow)
+      p=$(awk -F: 'NF && $2 != "x" { print NR ":" (NF > 1 && $1 ~ /^[a-z_][a-z0-9_.-]*$/ ? $1 : "?") }' $R/etc/passwd)
+      g=$(if [ -f $R/etc/gshadow ]; then awk -F: 'NF && $2 != "" && $2 !~ /^(!|[*]|![*]|!!)$/ { print NR ":" (NF > 1 && $1 ~ /^[a-z_][a-z0-9_.-]*$/ ? $1 : "?") }' $R/etc/gshadow; fi)
       rm -f $R/etc/passwd- $R/etc/shadow- $R/etc/group- $R/etc/gshadow- $R/etc/subuid- $R/etc/subgid-
       b=$(find $R/etc -maxdepth 1 -name '*-')
       [ -z "$s$p$g$b" ] || { echo "a password or a backup in the image: shadow [$s] passwd [$p] gshadow [$g] backups [$b]" | tr '\\n' ' '; exit 1; }
       echo "no password in shadow, passwd or gshadow; no backups"`;
+
+/** Whether build.mjs may take an image: tests/gonogo.test.mjs takes the pass out of out/ID.json when a run starts and
+ *  writes it with the image's SHA-256 when the run passes. header: readHeader() of the image (null: none); record: the
+ *  parsed out/ID.json (null: none or unreadable); sha256: of the image's bytes. -> "" or why not */
+export function passed(header, record, sha256) {
+  if (!record) return "it has no go/no-go record (out/ID.json)";
+  if (!header || record.image !== header.id) return "its go/no-go record is of another image";
+  if (!(record.ready > 0)) return "its last go/no-go run did not pass, or did not finish";
+  return record.sha256 === sha256 ? "" : "its pass is of other bytes";
+}
 
 /** the guest's text, fit for the build's terminal: no control characters but newline and tab */
 export const printable = (s) => s.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
