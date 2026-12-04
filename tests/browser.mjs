@@ -1,7 +1,9 @@
 // The built site in headless Chrome: node tests/browser.mjs [scenario ...]     (all of them without a name)
 //   BASH_URL=https://bash.colombus.fun/ node tests/browser.mjs      the same against the live site (no "norelay", "offline")
 // Build first (node build.mjs). Screenshots go to out/shots/. The "net" scenario needs the internet and says so when it is not there.
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "../tools/serve.mjs";
 import { openPage } from "../tools/chrome.mjs";
@@ -52,6 +54,9 @@ const longestWhole = `(() => { const s = document.getElementById("state"), was =
 const noJump = `(() => { const s = document.getElementById("state"), was = s.textContent, top = () => document.getElementById("ed").getBoundingClientRect().top;
   s.textContent = "Ready"; const a = top(); s.textContent = "a long line of status ".repeat(40); const b = top(); s.textContent = was;
   return Math.abs(a - b) < 0.5 || a + " / " + b; })()`;
+// a record of the browser's copy of the project, as it is stored ("(none)" when there is none)
+const idbGet = (key) => `new Promise((ok) => { const r = indexedDB.open("bash"); r.onerror = () => ok("(open failed)");
+  r.onsuccess = () => { const q = r.result.transaction("project").objectStore("project").get(${JSON.stringify(key)}); q.onsuccess = () => { r.result.close(); ok(q.result === undefined ? "(none)" : q.result); }; }; })`;
 // the editor's cell as app.js uses it, against one measured now in the page's font
 const cellOk = `(() => { const p = document.createElement("span"); p.textContent = "0".repeat(50); document.getElementById("hl").append(p); const w = p.getBoundingClientRect().width / 50; p.remove();
   return Math.abs(T.cell[0] - w) < 0.01 && T.cell[1] === parseFloat(getComputedStyle(document.getElementById("src")).lineHeight); })()`;
@@ -285,11 +290,15 @@ const SCENARIOS = {
   async tree() {
     const s = await site(), page = await ready(s.url);
     try {
-      await type(page, "echo hi > made.txt; mkdir lib; echo x > lib/a.sh; head -c 2000000 /dev/urandom > big.bin; printf 'a\\0b' > bin.dat\r");
+      await type(page, "echo hi > made.txt; mkdir lib .git; echo x > lib/a.sh; echo ref > .git/HEAD; head -c 2000000 /dev/urandom > big.bin; printf 'a\\0b' > bin.dat\r");
       await page.wait(`T.tree().some((e) => e.path === "made.txt") && T.tree().some((e) => e.path === "big.bin" && e.grey === "size")`, 8000);      // listed while it is written, it is not grey yet
       const t = await page.run("JSON.stringify(T.tree())");
       const of = (p) => JSON.parse(t).find((e) => e.path === p);
       assert(of("lib").dir && of("lib/a.sh") && !of("made.txt").grey, "the tree does not show the folder as it is: " + t);
+      // a grey folder starts closed, and opens like any other
+      assert(of(".git")?.grey === "name" && !of(".git/HEAD"), "the grey folder .git does not start closed: " + t);
+      await page.run(`document.querySelector('#files [data-path=".git"]').click()`);
+      await page.wait(`T.tree().some((e) => e.path === ".git/HEAD")`, 5000).catch(() => { throw new Error("a click did not open the grey folder"); });
       assert(of("big.bin").grey === "size", "a 2 MB file is not grey");
       await page.wait(`T.tree().find((e) => e.path === "bin.dat").grey === "binary"`, 8000);
       await page.run(`document.querySelector('#files [data-path="made.txt"]').click()`);
@@ -367,7 +376,7 @@ const SCENARIOS = {
       await first.wait(`T.tree().some((e) => e.path === "first.txt")`, 8000);
       second = await first.tab(s.url);      // the same Chrome, so the same storage
       await second.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
-      assert(await second.run(`!document.getElementById("notice").hidden && document.getElementById("notice-text").textContent === "This project is open in another tab. What you change here is not kept."`), "the second tab does not say that it keeps nothing");
+      assert(await second.run(`!document.getElementById("notice").hidden && document.getElementById("notice-text").textContent === "This project is open in another tab, so what you change here is not kept. To work here, close the other tab, then reload this one."`), "the second tab does not say that it keeps nothing");
       assert(await second.run(`T.tree().some((e) => e.path === "first.txt")`), "the second tab did not start from the stored project");
       const saved = await first.run(`localStorage.getItem("bash.v2")`);
       await example(second, "lib");
@@ -393,6 +402,110 @@ const SCENARIOS = {
       assert((await first.run(`document.getElementById("src").value`)) === "a\n", "the tab that was open is not open");
       assert((await first.run(`localStorage.getItem("bash.v1")`)) === null, "version 1's copy is still there");
     } finally { await first.close(); s.close(); }
+  },
+  // a tab of version 1 left open writes its copy after this version has a project: what differs comes in as from-v1/,
+  // once; records of another build are taken by their text or skipped, never in the way of the rest
+  async fromv1() {
+    const s = await site(), page = await ready(s.url);
+    const FROM = "Text from a tab of the old version is in the folder from-v1";
+    try {
+      await setCode(page, "echo kept-new\n");
+      await page.wait(`${idbGet("script.sh")}.then((v) => v === "echo kept-new\\n")`, 8000);
+      await page.run(`new Promise((ok) => { const r = indexedDB.open("bash"); r.onsuccess = () => { const tx = r.result.transaction("project", "readwrite"), os = tx.objectStore("project");
+        os.put({ text: "echo future\\n", bp: [3] }, "future.sh"); os.put(42, "num.sh"); os.put("echo odd\\n", "-x.sh"); tx.oncomplete = () => { r.result.close(); ok(); }; }; })`);
+      await page.run(`localStorage.setItem("bash.v1", JSON.stringify({ files: [{ name: "script.sh", text: "echo typed-in-old-tab\\n" }, { name: "future.sh", text: "echo future\\n" }], cur: 0, bottom: 0 }))`);
+      await page.run("location.reload()");
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      await page.wait(`T.tree().some((e) => e.path === "from-v1/script.sh") && T.looks >= 1`, 8000).catch(async () => { throw new Error("no from-v1/script.sh: " + await page.run("JSON.stringify(T.tree())") + " | " + await state(page)); });
+      assert((await state(page)) === FROM, "the page did not say where the old tab's text went: " + await state(page));
+      await type(page, `echo "[$(cat from-v1/script.sh)|$(cat script.sh)|$(cat future.sh)]"\r`);
+      await shows(page, "[echo typed-in-old-tab|echo kept-new|echo future]");
+      assert(!(await page.run(`T.tree().some((e) => ["from-v1/future.sh", "num.sh", "-x.sh"].includes(e.path))`)), "a file equal to the project's or a record of no known shape is in the tree: " + await page.run("JSON.stringify(T.tree())"));
+      assert((await page.run(`localStorage.getItem("bash.v1")`)) === null, "version 1's copy is still there");
+      assert((await page.run(idbGet("num.sh"))) === 42, "a record of no known shape was deleted");
+      // the next load: nothing new, nothing said
+      await page.run("location.reload()");
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      await page.wait(`T.tree().some((e) => e.path === "from-v1/script.sh") && T.looks >= 1`, 8000);
+      assert((await state(page)) !== FROM, "the old tab's text was announced again");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // files the page never keeps do not spend the 5 MB, and the visitor's own script stays kept
+  async budget() {
+    const s = await site(), page = await ready(s.url);
+    try {
+      await setCode(page, "echo my-homework\n");
+      await page.wait(`${idbGet("script.sh")}.then((v) => v === "echo my-homework\\n")`, 8000);
+      await type(page, "for i in 1 2 3 4 5 6; do head -c 900000 /dev/urandom > a$i.dat; done; echo made-$((2 * 3))\r");
+      await shows(page, "made-6");
+      await page.wait(`T.tree().filter((e) => /^a\\d\\.dat$/.test(e.path) && e.grey === "binary").length === 6`, 15000)
+        .catch(async () => { throw new Error("the six binaries are not all grey as binary: " + await page.run("JSON.stringify(T.tree())")); });
+      assert(await page.run(`!T.tree().find((e) => e.path === "script.sh").grey && [...document.querySelectorAll("#tabs .nm")].some((n) => n.textContent === "script.sh")`), "script.sh was pushed out: " + await state(page));
+      assert((await page.run(idbGet("script.sh"))) === "echo my-homework\n", "script.sh left the store");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // a database that never answers, and a newer page that wants the database: the page works on, in memory, and says so
+  async idb() {
+    const s = await site(), page = await openPage("about:blank");
+    const NOTICE = "This browser does not keep files for this site. Your project lives as long as this tab.";
+    let first = null, second = null;
+    try {
+      await page.send("Page.addScriptToEvaluateOnNewDocument", { source: "indexedDB.open = function () { return {}; };" });
+      await page.send("Page.navigate", { url: s.url });
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 10000).catch(async () => { throw new Error("with a database that never answers the page is not up within 10 s: " + await state(page)); });
+      await page.wait(`!document.getElementById("notice").hidden && document.getElementById("notice-text").textContent === ${JSON.stringify(NOTICE)}`, 5000).catch(() => { throw new Error("with a database that never answers the page does not say it keeps nothing"); });
+      await page.send("Page.navigate", { url: "about:blank" });      // it lets go of the project's lock: the next tab keeps the project
+      first = await page.tab(s.url);
+      await first.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      assert(await first.run(`document.getElementById("notice").hidden`), "the tab that keeps the project says something: " + await first.run(`document.getElementById("notice-text").textContent`));
+      second = await page.tab(s.url + "robots.txt");
+      const ms = await second.run(`new Promise((ok) => { const t0 = performance.now(), r = indexedDB.open("bash", 2); r.onsuccess = () => { r.result.close(); ok(performance.now() - t0); }; r.onerror = () => ok(-1); setTimeout(() => ok(-2), 3000); })`);
+      assert(ms >= 0 && ms < 1000, "a newer page did not get the database within 1 s: " + ms);
+      await first.wait(`!document.getElementById("notice").hidden && document.getElementById("notice-text").textContent === ${JSON.stringify(NOTICE)}`, 5000).catch(() => { throw new Error("the tab that gave the database away does not say it keeps nothing"); });
+      clean(first);
+    } finally { await second?.close(); await first?.close(); await page.close(); s.close(); }
+  },
+  // Open files…: a file of this computer named like a folder of the project is refused (else it breaks the put-back);
+  // one named like a file of the project with other text asks first
+  async openfiles() {
+    const s = await site(), page = await ready(s.url), dir = mkdtempSync(join(tmpdir(), "bash-open-"));
+    const give = async (...paths) => {
+      const doc = (await page.send("DOM.getDocument", {})).result.root.nodeId;
+      const node = (await page.send("DOM.querySelector", { nodeId: doc, selector: "#open-in" })).result.nodeId;
+      await page.send("DOM.setFileInputFiles", { nodeId: node, files: paths.map((p) => join(dir, p)) });
+    };
+    try {
+      writeFileSync(join(dir, "lib"), "echo i-am-a-file\n");
+      mkdirSync(join(dir, "b")); writeFileSync(join(dir, "b", "script.sh"), "echo from-the-computer\n");
+      await type(page, "mkdir lib; echo 'echo in-lib' > lib/a.sh\r");
+      await page.wait(`T.tree().some((e) => e.path === "lib/a.sh")`, 8000);
+      await give("lib");
+      await page.wait(`document.getElementById("state").textContent.includes("lib") || [...document.querySelectorAll("#tabs .nm")].some((n) => n.textContent === "lib")`, 5000);
+      const said = await state(page);
+      const n = await page.run("T.looks"); await page.wait(`T.looks >= ${n + 1}`, 8000);
+      // first what it did to the project: after a reload the folder is put back whole
+      await page.run("location.reload()");
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      await page.wait("T.looks >= 1", 8000);
+      await type(page, `echo "[$(cat lib/a.sh)]"\r`); await shows(page, "[echo in-lib]", 8000);
+      assert(!(await state(page)).startsWith("Could not put"), "the put-back fails: " + await state(page));
+      assert(said === "There already is a folder called lib", "a file named like a folder was not refused: " + said);
+      // a file named like a file of the project: asked; Cancel keeps the project's text, the yes replaces it
+      const was = await page.run(`document.getElementById("src").value`);
+      await give("b/script.sh");
+      await page.wait(`document.getElementById("ask").open`, 5000).catch(() => { throw new Error("replacing script.sh was not asked"); });
+      assert((await page.run(`document.getElementById("ask-text").textContent`)) === "Replace script.sh?", "the question is " + await page.run(`document.getElementById("ask-text").textContent`));
+      await page.run(`document.querySelector("#ask form button.text").click()`);
+      await page.wait(`!document.getElementById("ask").open`);
+      assert((await page.run(`document.getElementById("src").value`)) === was, "Cancel replaced the project's file");
+      await give("b/script.sh");
+      await page.wait(`document.getElementById("ask").open`, 5000);
+      await click(page, "ask-yes");
+      await page.wait(`document.getElementById("src").value === "echo from-the-computer\\n"`, 5000);
+      clean(page);
+    } finally { await page.close(); s.close(); rmSync(dir, { recursive: true, force: true }); }
   },
   // a part of ~/project that cannot be read: the line says so as long as it holds, also after the visitor typed
   async unreadable() {

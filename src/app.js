@@ -17,6 +17,7 @@ const MISSING = "~/project is missing in the terminal: your files here were kept
 const PUT_BACK = "~/project was missing in the terminal: your files were put back";
 const UNREADABLE = "~/project cannot be read in the terminal: your files here were kept";
 const PUT_BACK_FAILED = "Could not put your files back into ~/project:";
+const FROM_V1 = "Text from a tab of the old version is in the folder from-v1";
 const clashed = (path) => `${path} changed in the terminal while you typed: your text was kept`;
 const WHY = { size: "larger than 1 MB", binary: "not a text file", name: "its name has characters the page does not handle", full: "the project is over 5 MB" };
 const notKept = (path, why) => `${shown(path)} is not kept and cannot be opened here: use the terminal (${WHY[why]})`;
@@ -34,6 +35,7 @@ const known = new Map(), dirty = new Set();
 const odd = new Map();      // path -> "binary" | "size": kept by its listed size, but its bytes said otherwise
 const made = new Set();     // folders made in the page whose mkdir has not run yet: a look in between does not drop them
 let listing = [], grey = new Map();      // what the last look saw: the tree shows it
+const greyDirs = new Set();      // grey folders seen in this tab: each is closed once, when first seen
 let linked = false;      // the Linux has the project (restore is done)
 let folder = "";         // ~/project's id as last listed: another id means it was made again
 let missing = false, unreadable = false, holding = false, warned = false;
@@ -50,7 +52,7 @@ function saveState() { if (!keeps) return; try { localStorage.setItem(STATE, JSO
 function setState(text, kind) { if ($("state").textContent !== text) $("state").textContent = $("state").title = text; $("state").dataset.kind = kind || "idle"; }
 function chip(text, kind) { $("engine").textContent = text; $("engine").dataset.kind = kind; }
 function notice(text, reload) { $("notice-text").textContent = text; $("notice-do").hidden = !reload; $("notice").hidden = false; }
-function fail(e) { setState(String(e && e.message || e), "err"); }
+function fail(e) { setState(shown(e && e.message || e), "err"); }
 // what bash -n says about the open script; what a look or a failed write had to say (stays until the visitor types); whether the "terminal is busy" message is up
 let problem = "", note = "", noteKind = "wait", busy = false;
 function settle() { busy = false; if (note) setState(note, noteKind); else if (problem) setState(problem, "err"); else setState(READY); }
@@ -90,24 +92,36 @@ const firstTab = () => new Promise((ok) => {
 });
 async function loadProject() {
   store = await openStore();
-  files = await store.all();
+  store.onfall = () => stored(Promise.resolve());      // the browser took the database away: said at once
+  // a record of another shape (another build's) is skipped and stays in the database; a record with a text is taken as text
+  for (const [p, v] of await store.all()) {
+    const t = v === null || typeof v === "string" ? v : typeof v?.text === "string" ? v.text : undefined;
+    if (okPath(p) && t !== undefined) files.set(p, t);
+  }
   if (!(await firstTab())) {
+    store.close();      // its connection would only stand in the way of a newer page
     store = await openStore({ open() { throw new Error("another tab keeps the project"); } });      // memory only
     for (const [p, t] of files) store.put(p, t);
     warned = true; keeps = false;
-    notice("This project is open in another tab. What you change here is not kept.");
+    notice("This project is open in another tab, so what you change here is not kept. To work here, close the other tab, then reload this one.");
   }
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(STATE)); } catch { /* nothing kept, or storage is switched off */ }
+  let old = null;
+  try { old = fromV1(JSON.parse(localStorage.getItem(V1))); } catch { /* not there or not readable: it stays as it is */ }
   if (!files.size) {
-    let old = null;
-    try { old = fromV1(JSON.parse(localStorage.getItem(V1))); } catch { /* not there or not readable: it stays as it is */ }
     const start = old || { files: asFiles(EXAMPLES[0]), cur: EXAMPLES[0].files[0].name };
     await Promise.all(start.files.map((f) => keep(f.path, f.text)));
-    // version 1's copy goes only when the new store holds its files for good
-    if (old && store.lasting) try { localStorage.removeItem(V1); } catch { /* it stays; the store is read first next time */ }
     saved = { open: start.files.map((f) => f.path), cur: start.cur, bottom: saved?.bottom };
+  } else if (old && keeps) {
+    // a tab of version 1 left open went on writing its copy: what differs goes into from-v1/, next to the project
+    const from = old.files.map((f) => ({ path: "from-v1/" + f.path, text: f.text }))
+      .filter((f, i) => files.get(old.files[i].path) !== f.text && files.get(f.path) !== f.text && okPath(f.path) && new TextEncoder().encode(f.text).length <= MAX_FILE);
+    await Promise.all(from.map((f) => keep(f.path, f.text)));
+    if (from.length) say(FROM_V1);
   }
+  // version 1's copy goes only when the new store holds its files for good (a tab that keeps nothing leaves it)
+  if (old && keeps && store.lasting) try { localStorage.removeItem(V1); } catch { /* it stays; read again next time */ }
   const open = Array.isArray(saved?.open) ? [...new Set(saved.open)].filter((p) => typeof files.get(p) === "string") : [];
   if (!open.length) { const first = [...files.keys()].find((p) => typeof files.get(p) === "string"); if (first) open.push(first); }
   const closed = Array.isArray(saved?.closed) ? saved.closed.filter((p) => typeof p === "string") : [];
@@ -134,7 +148,7 @@ async function writeOut(path) {
     known.set(path, { size: r.size, mtime: r.mtime, seen: r.mtime });      // so the next look reads it once more, and finds the same text
     if (files.get(path) === t) dirty.delete(path);
     if (note.startsWith(failed)) say("");
-  } catch (e) { say(`${failed} ${e && e.message || e}`, "err"); }
+  } catch (e) { say(`${failed} ${shown(e && e.message || e)}`, "err"); }
 }
 /** The Linux gets the files. known then holds the ones written as they are there, before the terminal can change
  *  them: a file typed in from now on, and changed in the terminal too, is a clash; one only typed in is not.
@@ -191,12 +205,13 @@ async function look() {
   }
   if (missing || found.id !== folder) {
     try { found = await putBack(found); } catch (e) {      // tried again at the next look: folder and missing are as they were
-      if (e && e.missing) lost(); else say(`${PUT_BACK_FAILED} ${e && e.message || e}`, "err");
+      if (e && e.missing) lost(); else say(`${PUT_BACK_FAILED} ${shown(e && e.message || e)}`, "err");
       return;
     }
   }
   if (unreadable) { unreadable = false; if (note === UNREADABLE) say(""); }
-  const why = kept(found.entries), at = new Map(found.entries.map((e) => [e.path, e]));
+  const have = new Set([...files].filter(([, t]) => typeof t === "string").map(([p]) => p));
+  const why = kept(found.entries, have, new Set([...odd].filter(([, w]) => w === "binary").map(([p]) => p))), at = new Map(found.entries.map((e) => [e.path, e]));
   const { read, gone, clash } = compare(found.entries.filter((e) => !e.dir && why.get(e.path) === ""), known, dirty);
   const had = new Map(read.map((p) => [p, files.get(p)]));      // not dirty: what the Linux had when the page last knew
   let changed = false;
@@ -239,6 +254,10 @@ async function look() {
     ...[...dirty].filter((p) => !at.has(p) && !known.has(p) && typeof files.get(p) === "string").map((path) => ({ path, dir: false }))];
   grey = new Map([...why].filter(([, w]) => w));
   for (const [p, w] of odd) grey.set(p, w);
+  // a grey folder (.git, node_modules) starts closed: its rows would fill the panel; a click opens it as any folder
+  let shut = false;
+  for (const e of found.entries) if (e.dir && grey.has(e.path) && !greyDirs.has(e.path)) { greyDirs.add(e.path); if (!st.closed.includes(e.path)) { st.closed.push(e.path); shut = true; } }
+  if (shut) saveState();
   draw();
   looks++;
   if (changed) check();
@@ -343,7 +362,7 @@ function newItem(dir, kind) {
     catch (e) {
       if (files.get(p) === null) drop(p);
       listing = listing.filter((x) => x.path !== p); draw();
-      refuse(`Could not make the folder ${p}: ${e && e.message || e}`);
+      refuse(`Could not make the folder ${p}: ${shown(e && e.message || e)}`);
     } finally { made.delete(p); }
   });
   return p;
@@ -357,7 +376,7 @@ function renamePath(from, to) {
     const bad = whyNot(to) || [...files.keys()].filter((p) => under(p, from)).map((p) => whyNot(moved(p, from, to))).find(Boolean);
     if (bad) return refuse(bad);
     if (files.has(to) || listing.some((e) => e.path === to)) return refuse(`There already is a file called ${to}`);
-    try { await move(from, to); } catch (e) { return refuse(`Could not rename ${from}: ${e && e.message || e}`); }
+    try { await move(from, to); } catch (e) { return refuse(`Could not rename ${from}: ${shown(e && e.message || e)}`); }
     if (note === treeNote) say("");
     return true;
   });
@@ -385,7 +404,7 @@ async function removePath(p) {
   const isDir = files.get(p) === null || listing.some((e) => e.path === p && e.dir);
   if (!(await ask(isDir ? `Delete the folder ${p} and everything in it?` : `Delete ${p}? Its text is gone for good.`, isDir ? "Delete folder" : "Delete file"))) return false;
   return serial(async () => {
-    try { if (shell && linked) { await ensureFolder(); await shell.remove(p); } } catch (e) { return refuse(`Could not delete ${p}: ${e && e.message || e}`); }
+    try { if (shell && linked) { await ensureFolder(); await shell.remove(p); } } catch (e) { return refuse(`Could not delete ${p}: ${shown(e && e.message || e)}`); }
     // Gone in the Linux; now from the page, in this one step of the chain: no look sees the page still holding what the
     // folder lacks (that would be put back), and typed text that is not written yet goes with it (no late write brings it back).
     for (const q of [...files.keys()]) if (under(q, p)) drop(q);
@@ -446,13 +465,20 @@ $("examples").addEventListener("change", async (e) => {
   if (x && (await ask(`Load the example "${x.title}"? Everything in ~/project is replaced.`, "Load example"))) replaceProject(asFiles(x));
 });
 $("open-btn").addEventListener("click", () => $("open-in").click());
+// a name of the project's folder is refused (a file there would break the put-back); a file of the project with other
+// text is replaced only after one question for all of them
 $("open-in").addEventListener("change", async (e) => {
+  const got = [];
   for (const f of e.target.files) {
-    if (f.size > 1 << 20) { setState(`${f.name} is larger than 1 MB: the tabs are for scripts and small text files`, "err"); continue; }
+    if (f.size > 1 << 20) { setState(`${shown(f.name)} is larger than 1 MB: the tabs are for scripts and small text files`, "err"); continue; }
     const name = f.name.replace(/[^\w.-]/g, "_").replace(/^[^A-Za-z0-9_]/, "_").slice(0, 64);       // a name the tab bar and the Linux both take
-    create(name, (await f.text()).replace(/\r\n?/g, "\n"));
+    if (files.get(name) === null || listing.some((x) => x.path === name && x.dir)) { refuse(`There already is a folder called ${name}`); continue; }
+    got.push([name, (await f.text()).replace(/\r\n?/g, "\n")]);
   }
   e.target.value = "";
+  const other = got.filter(([n, t]) => (files.has(n) || listing.some((x) => x.path === n)) && files.get(n) !== t).map(([n]) => n);
+  const yes = !other.length || (await ask(`Replace ${other.join(", ")}?`, "Replace"));
+  for (const [n, t] of got) if (yes || !other.includes(n)) create(n, t);
 });
 $("save-btn").addEventListener("click", () => {
   if (!st.cur) return;
@@ -649,6 +675,7 @@ async function boot() {
     // the Linux gets the project, then the terminal opens in it, then the first look
     await serial(async () => {
       const sent = new Map(files);
+      if (!note) setState("Putting your files back…", "wait");      // a big project takes seconds
       try {
         await restore([...sent].map(([path, t]) => ({ path, text: t })));
         for (const p of dirty) if (files.get(p) === sent.get(p)) dirty.delete(p);      // typed before the Linux was up: it has it now

@@ -43,6 +43,20 @@ test("kept: the first file in path order that does not fit, and every file after
     "b.txt": "full", "c.txt": "full" });
 });
 
+test("kept: files that are not text count nothing; files kept already are charged first", () => {
+  const bins = [1, 2, 3, 4, 5, 6].map((i) => ({ path: `a${i}.dat`, dir: false, size: 900000 }));
+  const have = new Set(["script.sh"]), script = { path: "script.sh", dir: false, size: 40 };
+  // six binaries, known as such: the script stays kept, and so do they (they are grey for being binary, not for the budget)
+  const k1 = kept([script, ...bins], have, new Set(bins.map((b) => b.path)));
+  assert.equal(k1.get("script.sh"), "");
+  assert.ok(bins.every((b) => k1.get(b.path) === ""));
+  // the same six on the look before they are read: still the script first
+  assert.equal(kept([script, ...bins], have).get("script.sh"), "");
+  // six text files of 900 KB arrive after the script: it stays kept, the late ones in path order until 5 MB, then full
+  const k2 = kept([script, ...bins.map((b) => ({ ...b, path: b.path.replace(".dat", ".txt") }))], have);
+  assert.deepEqual(Object.fromEntries(k2), { "script.sh": "", "a1.txt": "", "a2.txt": "", "a3.txt": "", "a4.txt": "", "a5.txt": "", "a6.txt": "full" });
+});
+
 test("compare: what to read, what is gone, what clashes", () => {
   const known = new Map([
     ["same.sh", { size: 5, mtime: 100, seen: 200 }],
@@ -82,4 +96,16 @@ test("openStore: without a usable IndexedDB the project lives in memory, and say
     await s.clear();
     assert.equal((await s.all()).size, 0);
   }
+});
+
+test("openStore: an open that never answers is given up after the limit, and a late answer is closed", async () => {
+  let req = null, closed = false;
+  const t0 = Date.now(), s = await openStore({ open() { return (req = {}); } }, 50);
+  assert.equal(s.lasting, false);
+  assert.ok(Date.now() - t0 < 1000);
+  await s.put("a.sh", "echo\n");
+  assert.deepEqual([...await s.all()], [["a.sh", "echo\n"]]);
+  req.result = { close() { closed = true; } };
+  req.onsuccess();
+  assert.ok(closed, "the late connection stays open");
 });

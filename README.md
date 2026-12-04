@@ -1,9 +1,12 @@
 # bash.colombus.fun
 
 Write bash scripts and run them in a real Linux terminal, in the browser. Debian 13 and the real bash run inside the
-tab on [unkernel](https://github.com/pithings/unkernel) (the Linux kernel as WebAssembly); the page is an editor for the
-files, a Run key and a terminal ([xterm.js](https://github.com/xtermjs/xterm.js)). Sister site of
-[cc.colombus.fun](https://cc.colombus.fun/) (C and C++), from which the theme, the build and the offline cache come.
+tab on [unkernel](https://github.com/pithings/unkernel) (the Linux kernel as WebAssembly). The page shows the folder
+`~/project` of that Linux as a file tree, an editor for its files, a Run key and a terminal
+([xterm.js](https://github.com/xtermjs/xterm.js)). The text files of `~/project` (up to 1 MB each, 5 MB in all) are
+kept in the browser, so they are back after a reload; everything else in the Linux lives as long as the tab. Two looks:
+the distro's colours (what a visitor gets first) and Tiles (Settings). Sister site of
+[cc.colombus.fun](https://cc.colombus.fun/) (C and C++), from which the build and the offline cache come.
 
 Live: https://bash.colombus.fun/ · Source: https://github.com/TheDyXer/bash-terminal
 
@@ -38,9 +41,10 @@ node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 
 ## How Run works
 
-Run writes the tabs into `~/project` and types `bash NAME` into the visitor's own shell, after checking in
-`/proc/PID/stat` that the shell has the terminal (no program is in the foreground). The files are also written while
-typing, and `bash -n` marks the line bash cannot read.
+What is typed is written into `~/project` as it is typed (and kept in the browser), and every two seconds the page
+looks at the folder and takes over what the terminal changed. Run writes what is not written yet and types
+`bash NAME` into the visitor's own shell, after checking in `/proc/PID/stat` that the shell has the terminal (no
+program is in the foreground). `bash -n` marks the line bash cannot read.
 
 ## The relay
 

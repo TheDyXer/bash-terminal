@@ -20,17 +20,22 @@ export function isText(bytes) {
 }
 
 /** entries: [{ path, dir, size }] -> Map path -> "" (kept) | "name" | "size" | "full".
+ *  have: the paths the browser keeps already; notText: paths known not to be text (never kept, so they count nothing).
  *  A file under a "name" folder fails okPath too: the folder's parts are its own. */
-export function kept(entries) {
+export function kept(entries, have = new Set(), notText = new Set()) {
   const out = new Map();
   for (const e of entries) out.set(e.path, !okPath(e.path) ? "name" : !e.dir && e.size > MAX_FILE ? "size" : "");
-  // A cut-off, not a best fit: which files are kept never depends on the sizes of files after them.
-  let all = 0, full = false;
-  const files = entries.filter((e) => !e.dir && out.get(e.path) === "").sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  for (const f of files) {
-    full ||= all + f.size > MAX_ALL;
-    if (full) out.set(f.path, "full");
-    else all += f.size;
+  // The 5 MB go to what is kept already, then to the newcomers: a download or a clone never pushes out the visitor's
+  // files. In each group a cut-off in path order, not a best fit: what is kept never depends on the files after it.
+  let all = 0;
+  const files = entries.filter((e) => !e.dir && out.get(e.path) === "" && !notText.has(e.path)).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  for (const group of [files.filter((f) => have.has(f.path)), files.filter((f) => !have.has(f.path))]) {
+    let full = false;
+    for (const f of group) {
+      full ||= all + f.size > MAX_ALL;
+      if (full) out.set(f.path, "full");
+      else all += f.size;
+    }
   }
   return out;
 }
