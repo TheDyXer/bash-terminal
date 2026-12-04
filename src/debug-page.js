@@ -24,21 +24,22 @@ const disable = (el, yes) => (yes ? el.setAttribute("aria-disabled", "true") : e
  *         text(path) -> string | undefined, state() -> bash.v2's object (bps is kept in it), save() }
  *  -> { start(vm), on() -> a session runs, view() -> what T.dbg() gives, follow(from, to | null), prune(), ran(), end() -> Promise } */
 export function createDebug(app) {
-  let dbg = null, installed = false, begin, files = null, setting = null, auto = 0;
+  let dbg = null, installed = false, begin, files = null, setting = null, auto = 0, again = false;
   const linux = new Promise((ok) => (begin = ok));      // the vm, once start(vm) has run: a Debug pressed before waits for it
   /** The two files into the Linux and the channel up. Shared while it runs; after a failure the next Debug tries again. */
   function setup() {
     return (setting ??= (async () => {
       const vm = await linux;
-      // the set-up's own limit: a download that never ends is given up, and the next Debug fetches again. no-store: the
-      // browser's cache would make that fetch wait behind the one still hanging (the service worker keeps the files)
-      files ??= await Promise.all(["debug-hook.sh", "debug-cmd.sh"].map((f) => fetch(new URL(f, import.meta.url), { signal: AbortSignal.timeout(START_MS), cache: "no-store" })
+      // the set-up's own limit: a download that never ends is given up, and the next Debug fetches again. The names
+      // carry a hash, so the browser's cache serves them; only a try after one that failed or was given up skips it
+      // (no-store), so that it does not wait behind the one still hanging
+      files ??= await Promise.all(["debug-hook.sh", "debug-cmd.sh"].map((f) => fetch(new URL(f, import.meta.url), { signal: AbortSignal.timeout(START_MS), cache: again ? "no-store" : "default" })
         .then((r) => { if (!r.ok) throw new Error(f + ": " + r.status); return r.text(); })));
       dbg ??= new Debugger(vm, { hook: files[0], cmd: files[1] }, { start: onStart, stop: onStop, end: onEnd, lost: channelLost });
       await dbg.ensure();
       installed = true; draw();
       if ($("state").textContent === NO_START) app.say("");      // a Debug given up before: it is set up now after all
-    })().finally(() => { setting = null; }));
+    })().catch((e) => { again = true; throw e; }).finally(() => { setting = null; }));
   }
   setup().catch(() => {});      // at boot: said when Debug is pressed
   // the channel ended (killed, or the Linux ends it at once): put back by itself once per Debug. After that the next
@@ -233,11 +234,14 @@ export function createDebug(app) {
     clearTimeout(timer);
     try {
       if (why) return app.say(why, "err");
-      if ($("state").textContent === STARTING) app.say("");
-      const started = new Promise((ok) => (begun = ok));
+      const started = new Promise((ok) => (begun = () => ok(true)));
       // the ended session's look-back goes when the new one starts (onStart), not when refused. Typed, the start is
-      // still on its way: a press until then would find the terminal busy, so it does nothing
-      if (await app.run(true)) await Promise.race([started, new Promise((ok) => { timer = setTimeout(ok, START_MS); })]);
+      // still on its way: a press until then would find the terminal busy, so it does nothing, and the status line
+      // says it is starting (run() took that away; onStart puts its own). No start in time: it did not start
+      if (await app.run(true)) {
+        if (!on()) app.say(STARTING);
+        if (!(await Promise.race([started, new Promise((ok) => { timer = setTimeout(ok, START_MS, false); })])) && $("state").textContent === STARTING) app.say(NO_START, "err");
+      }
       clearTimeout(timer);
     } finally { starting = false; begun = () => {}; }
   }

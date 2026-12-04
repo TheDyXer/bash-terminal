@@ -1480,6 +1480,7 @@ const SCENARIOS = {
       await page.run(`(() => { const st = document.getElementById("state"); window.said = []; new MutationObserver(() => said.push(st.textContent)).observe(st, { childList: true, characterData: true, subtree: true }); })()`);
       await press(page, "F8", 119);
       await page.wait(`T.screen().split("debug script.sh").length === 3`, 15000);
+      assert((await state(page)) === STARTING, "while the typed command starts, the status line does not say the debugger is starting: " + await state(page));
       await click(page, "debug");
       await dbgWait(page, `T.dbg().state === "stopped"`, 30000);
       assert(!(await page.run("said")).includes(BUSY) && (await typed()) === 2, "a click while the session started said: " + JSON.stringify(await page.run("said")) + "\n" + await page.run("T.screen()"));
@@ -1491,6 +1492,14 @@ const SCENARIOS = {
       await page.wait("T.screen().endsWith('⇒')", 10000);
       await press(page, "F9", 120);
       await dbgWait(page, `T.dbg().state === "off"`, 10000);
+      // a typed command that never starts a session: the status line says the debugger is starting, then that it did not
+      await type(page, "\x03"); await page.wait("T.screen().endsWith('⇒')", 10000);      // the script F9 ran waits for a name
+      await type(page, 'debug() { :; }; echo mute-$((2 + 5))\r'); await shows(page, "mute-7");
+      await page.run("said.length = 0");
+      await press(page, "F8", 119);
+      await says(NO_START, 20000, "a Debug whose session never started is not said");
+      const told = await page.run("said");
+      assert(told.at(-1) === NO_START && told.slice(0, -1).every((t) => t === STARTING), "until it gave up, the status line did not say the debugger was starting: " + JSON.stringify(told));
       assert(!(await page.run("window.madeDisabled")), "Debug was made disabled: the keyboard would leave it");
       clean(page);
     } finally { await page.close(); s.close(); }
@@ -1515,8 +1524,8 @@ const SCENARIOS = {
     } finally { await page.close(); s.close(); }
   },
   // look A: the debugger is a tile under the editor, its keys and caption on that tile's top border, and the bar at the
-  // bottom takes the focus colour and says where. From 1333 px the terminal is a column beside them; narrower the
-  // terminal is under the tile, and at 900 px (B's arrangement in A's colours) the panel is under the editor, over the
+  // bottom takes the focus colour and says where. From 1340 px the terminal is a column beside them; narrower the
+  // terminal is under the tile (the editor at least as high as the terminal, which keeps four lines), and at 900 px (B's arrangement in A's colours) the panel is under the editor, over the
   // terminal. The editor keeps 60 characters of code at each width. The colours of the panel at 4.5:1, the bar of the line that runs next at 3:1.
   async debuga() {
     const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
@@ -1529,7 +1538,7 @@ const SCENARIOS = {
       await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 3`, 30000);
       await click(page, "dbg-next");
       await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4`, 15000);
-      for (const [w, h] of [[1440, 900], [1333, 900], [1200, 900], [1100, 800], [900, 800]]) {
+      for (const [w, h] of [[1440, 900], [1340, 900], [1280, 650], [1200, 900], [1100, 800], [900, 800]]) {
         await page.size(w, h);
         await page.wait(`document.documentElement.clientWidth === ${w} && innerHeight === ${h}`);
         await page.run(painted);
@@ -1539,8 +1548,9 @@ const SCENARIOS = {
         assert(chars >= 60, `at ${w} px the editor holds ${chars.toFixed(1)} characters of code, not 60: ` + all);
         assert(await page.run("document.documentElement.scrollWidth <= innerWidth"), `at ${w} px the page is wider than the window`);
         if (w >= 1100) {
-          assert(w >= 1333 ? p.right <= b.term.left : p.bottom <= b.term.top + 2, `at ${w} px the debugger is not ${w >= 1333 ? "beside" : "over"} the terminal: ` + all);
-          // the keys on the tile's top border (on one line at 1440 px; from 1333 to 1439 px the second line is inside
+          assert(w >= 1340 ? p.right <= b.term.left : p.bottom <= b.term.top + 2, `at ${w} px the debugger is not ${w >= 1340 ? "beside" : "over"} the terminal: ` + all);
+          if (w < 1340) assert(e.height >= b.term.height && (h > 650 || e.height >= 170) && await page.run("T.term.rows") >= 4, `at ${w}x${h} the editor is lower than the terminal or than 170 px, or the terminal has under four lines (${await page.run("T.term.rows")}): ` + all);
+          // the keys on the tile's top border (on one line at 1440 px; from 1340 to 1439 px the second line is inside
           // the tile, above its first heading)
           const head = await page.run(`document.querySelector("#dbg h3:nth-of-type(2)").getBoundingClientRect().top`);
           assert(k.top < p.top && k.top + 21 > p.top && k.left >= p.left && k.right <= p.right && k.bottom <= head && (w < 1440 || k.height < 30), `at ${w} px the step keys are not on the tile's top border: ${all} heading ${head}`);
@@ -1548,7 +1558,7 @@ const SCENARIOS = {
           assert((await page.run(`document.getElementById("dbg-bar").textContent`)) === "DEBUG · script.sh line 4", "the bar does not say where: " + await page.run(`document.getElementById("dbg-bar").textContent`));
           assert((await band()) === "rgb(242, 179, 61)", "the bar does not take the focus colour during the session: " + await band());
         } else assert(p.bottom <= b.term.top + 2, `at ${w} px the debugger is not over the terminal: ` + all);
-        if (w === 1440 || w === 1100) await page.shot(shots + `debug-a-${w}.png`);
+        if (w === 1440 || w === 1100 || h === 650) await page.shot(shots + `debug-a-${w}x${h}.png`);
       }
       await page.size(1440, 900);
       await page.wait(`document.documentElement.clientWidth === 1440`);
@@ -1599,6 +1609,7 @@ const SCENARIOS = {
         }
         let b = await boxes();
         assert(b.dbg.top >= b.ed.bottom - 2 && b.dbg.bottom <= b.term.top + 2 && b.dbg.width >= 360 && b.dbg.height <= 0.45 * 844 && b.ed.height >= 60, `${look}: the panel is not a card between the editor and the terminal: ` + JSON.stringify(b));
+        assert(!(await page.run(`document.getElementById("dbg-hidden")?.offsetHeight`)), `${look}: upright, the panel says the terminal is hidden`);
         // the variables: the panel scrolls inside, the page does not
         await page.run(`(() => { const d = document.getElementById("dbg"); d.scrollTop += document.getElementById("dbg-vars").getBoundingClientRect().top - d.getBoundingClientRect().top - 30; })()`);
         b = await boxes();
@@ -1619,7 +1630,8 @@ const SCENARIOS = {
   },
   // a phone on its side (844x390, touch), both looks: during a session the editor keeps at least 100 px and the line
   // that runs next is in sight, nothing is wider than the screen, the keys are a finger's size and take a tap. The
-  // terminal is hidden for the session and back once it ends.
+  // terminal is hidden until the debugger is closed (also after the end, also with a terminal height saved from a
+  // drag), and a line in the panel says so. With no variable of its own yet, the panel says it in one line.
   async debugside() {
     const s = await site(), page = await openPage("about:blank", { width: 844, height: 390 });
     const box = (q) => `JSON.stringify(document.querySelector(${JSON.stringify(q)}).getBoundingClientRect())`;
@@ -1631,8 +1643,18 @@ const SCENARIOS = {
       await setCode(page, "#!/bin/bash\n# Count to three\ntotal=0\nfor n in 1 2 3; do\n  total=$((total + n))\ndone\necho \"total=$total\"\n");
       for (const look of ["b", "a"]) {
         if (look === "a") { await page.run(`setLook("a")`); await page.wait(`[...document.fonts].some((f) => f.family.includes("Martian Mono") && f.status === "loaded")`, 10000); await page.run(painted); }
+        if (look === "a") await page.run(`document.getElementById("app").style.setProperty("--bottom", "200px")`);      // as a drag of the bar leaves it
         await tap(page, "debug");
         await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 3`, 30000);
+        await page.run(painted);
+        const none = JSON.parse(await page.run(`JSON.stringify((() => { const t = document.getElementById("dbg-vars"), c = t.querySelector("td"), cs = getComputedStyle(c);
+          return { text: c.textContent, cells: t.querySelectorAll("td, th").length, left: c.getBoundingClientRect().left - t.getBoundingClientRect().left, width: t.offsetWidth,
+            lines: Math.round((c.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)) / parseFloat(cs.lineHeight)) }; })())`));
+        assert(none.text === "none of the script's own yet" && none.cells === 1 && Math.abs(none.left) < 1 && none.lines === 1, `${look}: the row of no variables is not one line from the table's left edge: ` + JSON.stringify(none));
+        await page.shot(shots + `debug-side-none-${look}.png`);
+        const where = () => page.run(`(() => { const p = document.getElementById("dbg-hidden"), d = document.getElementById("dbg").getBoundingClientRect(), r = p?.getBoundingClientRect();
+          return !!r && r.height > 0 && r.top >= d.top && r.bottom <= d.bottom && p.textContent; })()`);
+        assert(/terminal is hidden/.test(await where()), `${look}: nothing in the panel says where the terminal went`);
         await tap(page, "dbg-next");
         await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4`, 15000);
         await page.run(painted);
@@ -1649,10 +1671,14 @@ const SCENARIOS = {
         await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 5`, 15000);
         await tap(page, "debug");      // Stop debugging
         await dbgWait(page, `T.dbg().state === "ended"`, 15000);
-        await page.wait(`document.getElementById("term").getBoundingClientRect().height >= 40 && T.term.rows >= 3`, 5000)
-          .catch(async () => { throw new Error(`${look}: the terminal is not back after the session: ${await page.run(box("#term"))}, ${await page.run("T.term.rows")} rows`); });
+        await page.run(painted);
+        const after = JSON.parse(await page.run(box("#ed")));
+        assert(after.height >= 100 && await where(), `${look}: after the end the editor is ${after.height} px high, or the panel no longer says where the terminal is: ` + JSON.stringify({ ed: after, term: JSON.parse(await page.run(box("#term"))) }));
+        await page.shot(shots + `debug-side-ended-${look}.png`);
         await tap(page, "debug");      // Close debugger
         await dbgWait(page, `T.dbg().state === "off"`, 5000);
+        await page.wait(`document.getElementById("term").getBoundingClientRect().height >= 40 && T.term.rows >= 3`, 5000)
+          .catch(async () => { throw new Error(`${look}: the terminal is not back after Close debugger: ${await page.run(box("#term"))}, ${await page.run("T.term.rows")} rows`); });
       }
       clean(page);
     } finally { await page.close(); s.close(); }

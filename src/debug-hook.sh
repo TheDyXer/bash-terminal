@@ -70,7 +70,7 @@ __dbg() {
     until builtin read -r -t 1 __dbg_r __dbg_v || (($? <= 128)) || [[ ! -p $__dbg_p ]]; do builtin :; done
   } <> "$__dbg_p"
   # the page has read the dump while the stop was held: emptied, so that many subshells do not fill /tmp
-  >| "$__dbg_s/v.$BASHPID" >| "$__dbg_s/l.$BASHPID"
+  >| "$__dbg_s/v.$BASHPID" >| "$__dbg_s/l.$BASHPID" || builtin :      # after the end the folder is gone: no failure for set -e or an ERR trap
   if [[ $__dbg_r != [snoc] ]]; then      # x, or no answer: run free, the script runs at full speed from here
     builtin trap - DEBUG; builtin set +o functrace; builtin unset -f __dbg; builtin unset __dbg_s __dbg_y __dbg_m __dbg_d __dbg_l __dbg_f __dbg_q __dbg_b __dbg_a __dbg_x __dbg_t __dbg_w
     __dbg_k=(__dbg_e)

@@ -34,7 +34,8 @@ const HEAD = {
  *  status: the exit code at the end (null: stopped); stop.status is the $? before the stop's command.
  *  name(file): how a file of the stack is named. */
 export function createInspect(root, on) {
-  root.innerHTML = `<h3 id="dbg-at" aria-live="polite"></h3><p id="dbg-cmd" class="code"></p><div id="dbg-note" class="say"></div>
+  root.innerHTML = `<p id="dbg-hidden" class="say">The terminal is hidden while the window is this low: turn the phone upright (or make the window taller) to see it and to type.</p>
+<h3 id="dbg-at" aria-live="polite"></h3><p id="dbg-cmd" class="code"></p><div id="dbg-note" class="say"></div>
 <h3>Variables</h3><table id="dbg-vars" aria-label="Variables: name and value"><tbody></tbody></table>
 <label class="all"><input type="checkbox" role="switch" id="dbg-all"> Show all variables</label>
 <h3>Arguments</h3><p id="dbg-args" class="code"></p>
@@ -70,7 +71,11 @@ export function createInspect(root, on) {
       // a row without a name: plain cells (a header cell would be read out as an empty header)
       if (r.value.length > ROWS_MAX) trs.push(row(el("td"), `… ${r.value.length - ROWS_MAX} more`, "el"));
     }
-    if (!trs.length && s) trs.push(row(el("td"), "none of the script's own yet", "el"));
+    if (!trs.length && s) {      // one cell over both columns: the message starts at the table's left edge
+      const tr = el("tr", undefined, "el");
+      tr.append(Object.assign(el("td", "none of the script's own yet"), { colSpan: 2 }));
+      trs.push(tr);
+    }
     body.replaceChildren(...trs);
     $("dbg-args").replaceChildren(...v.args.map((a, i) => el("span", `$${i + 1} ${cell(a)}`)));
     if (s && !v.args.length) $("dbg-args").textContent = "none";

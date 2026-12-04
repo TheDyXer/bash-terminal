@@ -230,14 +230,15 @@ body[data-dbg="ended"] :is(#dbg-into, #dbg-next, #dbg-out, #dbg-cont) { display:
 .phone .steps { flex: 1 1 100%; margin: 0; padding: 4px 0; }
 .phone .steps :is(.text, .key) { flex: 1 1 auto; justify-content: center; min-height: 42px; }
 .phone .steps kbd { display: none; }
-/* a phone on its side: under the band, the tab row and the step keys there is no room for the code, a panel and a
-   terminal one over the other. The panel goes beside the editor, and the terminal is hidden while the session runs */
+/* a phone on its side (or a narrow, low window): under the band, the tab row and the step keys there is no room for
+   the code, a panel and a terminal one over the other. The panel goes beside the editor, and the terminal is hidden
+   until the debugger is closed (its stops are looked back at in the code); the panel's first line says so */
+#dbg-hidden { display: none; }
 @media (max-height: 500px) {
-  .phone #app:has(> #dbg:not([hidden])) { grid-template-columns: minmax(0, 1fr) min(300px, 40%); grid-template-rows: minmax(0, 1fr) 0 15px var(--bottom, 40%); column-gap: 6px; }      /* after the end: 3 lines of terminal */
-  .phone #app:has(> #dbg:not([hidden])) :is(.split, .bottom) { grid-column: 1 / -1; }
+  .phone #app:has(> #dbg:not([hidden])) { grid-template-columns: minmax(0, 1fr) min(300px, 40%); grid-template-rows: minmax(0, 1fr); column-gap: 6px; }
+  .phone #app:has(> #dbg:not([hidden])) :is(.split, .bottom) { display: none; }
   .phone #dbg { grid-area: 1 / 2; max-height: none; border-width: 1px; border-radius: 12px; }
-  .phone [data-dbg="on"] #app:has(> #dbg:not([hidden])) { grid-template-rows: minmax(0, 1fr); }
-  .phone [data-dbg="on"] :is(.split, .bottom) { display: none; }
+  .phone #dbg-hidden { display: block; margin-top: 14px; }
 }
 @media (forced-colors: active) {
   #pc, .ln.pc { outline: 2px solid Highlight; outline-offset: -2px; }      /* backgrounds are dropped there; the dot is a border, kept */
@@ -440,14 +441,15 @@ html.phone #files .row { min-height: 40px; }      /* a finger's row, in both loo
   [data-look="a"]:not(.phone) [data-dbg="on"] .band .btn:hover { background: color-mix(in oklab, var(--on-accent) 14%, var(--accent)); }
   [data-look="a"]:not(.phone) [data-dbg="on"] .band :focus-visible { outline-color: var(--on-accent); }
 }
-/* narrower than 1333 px the editor would have less than 60 characters of code beside the terminal: the terminal
-   goes under the debugger's tile, as the panel is under the editor and over the terminal in B */
-@media (min-width: 1100px) and (max-width: 1332px) {
-  [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) { grid-template-columns: 244px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 214px 30%; }
+/* narrower than 1340 px the editor would have about 60 characters of code or less beside the terminal: the terminal
+   goes under the debugger's tile, as the panel is under the editor and over the terminal in B. The editor 3 parts of
+   the height left, the terminal 2, and never less than its four lines */
+@media (min-width: 1100px) and (max-width: 1339px) {
+  [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) { grid-template-columns: 244px minmax(0, 1fr); grid-template-rows: minmax(0, 3fr) 214px minmax(96px, 2fr); }
   [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) #files { grid-row: 1 / 4; }
   [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) .bottom { grid-area: 3 / 2; }
 }
-@media (min-width: 1333px) and (max-width: 1439px) { [data-look="a"]:not(.phone) #dbg { padding-top: 26px; } }      /* the keys' second line */
+@media (min-width: 1340px) and (max-width: 1439px) { [data-look="a"]:not(.phone) #dbg { padding-top: 26px; } }      /* the keys' second line */
 
 /* ---------- forced colours (a contrast theme of the system): what a box-shadow, a background or a colour alone said
    gets a line in the system's colours, in both looks ---------- */

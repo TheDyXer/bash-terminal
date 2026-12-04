@@ -581,6 +581,7 @@ function target() {
   return isFile(lastScript) ? lastScript : [...files.keys()].find((p) => isFile(p) && isScript(p)) || "";
 }
 async function run(dbg = false) {
+  if (dbg) note = "";      // Debug's "starting" (debug-page.js) is not kept: a refusal below shows instead, a typed command leaves it on screen
   if (!shell || !pty) return setState("The Linux is not up: wait for the green dot, or reload the page if it ended", "wait");
   const name = target();
   if (!name) return setState("No script to run: give a file a name that ends in .sh", "err");
@@ -589,7 +590,7 @@ async function run(dbg = false) {
     const stuck = dirty.has(name) ? name : [...dirty][0];      // Run never runs an older text than the tab's
     if (stuck) return say(`Could not write ${stuck} into the Linux: not run`, "err");
     if ((await (dbg ? shell.debug(name) : shell.run(name))).busy) { busy = true; return setState("The terminal is busy. End its program (Stop or Ctrl+C), then press Run again", "err"); }
-    settle();
+    if (dbg) busy = false; else settle();      // Debug: the status line still says the debugger is starting
     term.focus();      // what the script asks for is typed there
     count(dbg ? "Debug" : "Run");
     if (!dbg) debug.ran();
