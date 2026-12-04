@@ -88,7 +88,7 @@ test("display: how a value reads in the table", () => {
   assert.equal(display([], "-A"), "(empty)");
 });
 
-// Beyond the brief: the dump is written where the visitor's script can write too, so any text may arrive.
+// Odd and hostile dumps: the dump is written where the visitor's script can write too, so any text may arrive.
 
 test("parseDeclare: cut at every place of FORMATS, it keeps exactly the whole entries and never another value", () => {
   const full = parseDeclare(FORMATS).vars, names = [...full.keys()];

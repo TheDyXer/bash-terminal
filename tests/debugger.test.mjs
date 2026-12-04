@@ -39,6 +39,27 @@ test("parseEvent keeps only whole events with digits where numbers go", () => {
     "end\t7", "end\t7\t1\t2", "end\t../7\t0", "bogus\t1\t2", ""]) assert.equal(parseEvent(bad), null, JSON.stringify(bad));
 });
 
+test("Stop reports one end: an end event that comes after Stop stopped waiting for it is dropped", async () => {
+  // a Linux of its own: the scan finds the session in front; its end comes while the kill phase runs, after the 1000 ms
+  const enc = new TextEncoder();
+  let out;
+  const vm = {
+    exec: async (cmd, args) => {
+      if (cmd === "bash" && args[2] === "scan") return { exitCode: 0, stdout: "fg\n4242:100\n", stderr: "" };
+      if (cmd === "bash" && args[2] === "kill") { out.enqueue(enc.encode("end\t4242\t143\n")); await sleep(50); }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+    spawn: async () => ({ stdin: new WritableStream(), stdout: new ReadableStream({ start: (c) => { out = c; } }), stderr: new ReadableStream() }),
+  };
+  const got = [];
+  const dbg = new Debugger(vm, { hook: "", cmd: "" }, { end: (e) => got.push(e) });
+  await dbg.install();
+  out.enqueue(enc.encode("start\t4242\t/home/user/project\tt.sh\t4242\n"));
+  assert.deepEqual(await dbg.stop({ pid: 7, write: async () => {} }, 4242), { ended: false });
+  await sleep(100);
+  assert.deepEqual(got, [{ sess: 4242, status: null }]);
+});
+
 after(() => { setTimeout(() => process.exit(0), 200).unref(); });      // the kernel's worker threads keep Node alive otherwise
 
 for (const image of images()) describe(image.name, () => {
@@ -109,6 +130,8 @@ for (const image of images()) describe(image.name, () => {
     // the hook knows breakpoint lines, not files: line 2 stops in lib.sh too (probe8.out); decide() of steps.js sends such a stop on
     assert.equal(seq((await session(`debug ${T}`, () => "c 2")).stops), "t.sh:2 lib.sh:2");
     assert.equal(seq((await session(`debug ${T}`, () => "x")).stops), "t.sh:2");
+    // Step out stops at a breakpoint still inside the function it leaves (line 5 of greet), not only after it
+    assert.match(seq((await session(`debug ${T}`, (s) => (s.line === 4 ? "o 5" : s.line === 5 ? "x" : "s"))).stops), / t\.sh:4 t\.sh:5$/);
     // a stop carries $? as it was before the command (line 19 is `false`), in each trap text
     for (const pol of ["s", "n", "c 20"]) assert.equal((await session(`debug ${T}`, () => pol)).stops.find((s) => s.line === 20)?.status, 1, pol);
     assert.equal(seq((await session("debug main2.sh", () => "s")).stops), "main2.sh:2 main2.sh:3 lib2.sh:1 lib2.sh:2 lib2.sh:3 main2.sh:4");
@@ -375,12 +398,13 @@ for (const image of images()) describe(image.name, () => {
       ["trapint.sh", () => "s", started, 0, false],      // stepped: after Ctrl+C its INT trap's commands stop, Stop answers them
       ["trapall.sh", () => "x", started, 0, false],      // TERM caught too: only KILL ends it
       ["byeexit.sh", hold(5), () => heldStop, 0, true],
+      ["selfstop.sh", () => "x", started, 0, true],      // stopped itself (kill -STOP $$): goes on, gets the Ctrl+C
     ];
     for (const prefix of ["", "set +m; "]) for (const [cmd, pol, ready, sleeps, byCtrlC] of cases) await t.test(prefix + cmd, async () => {
       const what = prefix + cmd, n0 = starts.length;
       policy = pol; heldStop = null; seen = "";
       await pty.write(`${prefix}debug ${cmd}\n`);
-      await until(() => starts.length > n0 && ready());      // A11: this case's session, not the one before
+      await until(() => starts.length > n0 && ready());      // a start newer than n0: this case's session, not the one before
       await sleeping(sleeps);
       const { sess } = starts.at(-1), before = mine(sess);
       assert.deepEqual(await dbg.stop(pty, sess), { ended: byCtrlC }, what);
@@ -443,6 +467,63 @@ for (const image of images()) describe(image.name, () => {
       await until(() => clean(seen).includes("typed-42"));
     }
     await typed("set -m");
+  });
+
+  test("after Stop or Ctrl+C the terminal is as after Run: its settings back, a new line, nothing more of the typed line", async () => {
+    const tty = async () => (await typed("stty -a | grep -o -E -- '-?(echo|icanon) ' | tr -d '\\n'")).out;
+    const got = {};
+    for (const how of ["bash", "debug, Ctrl+C", "debug, Stop"]) {
+      const n0 = starts.length, e0 = ends.length;
+      policy = () => "x"; seen = "";
+      await pty.write(`${how.split(",")[0]} sttynoecho.sh; echo AFTER-$((6*7))\n`);
+      await until(() => clean(seen).includes("started") && (how === "bash" || starts.length > n0));
+      if (how === "debug, Stop") assert.deepEqual(await dbg.stop(pty, starts.at(-1).sess), { ended: true });
+      else await pty.write("\x03");
+      await until(() => /\n[^\n]*⇒ $/.test(clean(seen)) && (how === "bash" || ends.length > e0));
+      const screen = clean(seen);
+      got[how] = { after: screen.includes("AFTER-42"), newLine: !/\^C[^\n]/.test(screen), tty: await tty() };
+      if (how !== "bash") {
+        assert.deepEqual(ends.slice(e0).map((e) => e.status), [130], how);
+        assert.equal(await sh("ls -A /tmp/.dbg | tr '\\n' ' '"), "chan.pid ev ", how);
+      }
+      await typed("stty sane");
+    }
+    assert.deepEqual(got.bash, { after: false, newLine: true, tty: "icanon echo " });
+    assert.deepEqual(got["debug, Ctrl+C"], got.bash);
+    assert.deepEqual(got["debug, Stop"], got.bash);
+  });
+
+  test("Stop of a script that starts a program every few milliseconds leaves none, five times, job control on and off", async () => {
+    for (const prefix of ["", "set +m; "]) for (let i = 1; i <= 5; i++) {
+      const n0 = starts.length;
+      policy = () => "x"; seen = "";
+      await pty.write(`${prefix}debug forkloop.sh\n`);
+      await until(() => starts.length > n0 && seen.includes("started"));
+      await sleeping(3);
+      const { sess } = starts.at(-1), before = mine(sess);
+      // Ctrl+C may not end it: bash goes on when the command it waited for ended normally (here the 0.02 s sleep,
+      // which can end between the freeze and the Ctrl+C); then it is killed. Either way nothing may be left.
+      const { ended } = await dbg.stop(pty, sess);
+      await afterStop(sess, before, ended ? 130 : null, `${prefix}forkloop.sh, run ${i}`);
+    }
+    await typed("set -m");
+  });
+
+  test("Stop after Ctrl+Z (the job stopped, the prompt back) ends it and types nothing", async () => {
+    const n0 = starts.length;
+    policy = () => "x"; seen = "";
+    await pty.write("debug busy.sh\n");
+    await until(() => starts.length > n0 && seen.includes("started"));
+    await sleeping(1);
+    await pty.write("\x1a");
+    await until(() => /Stopped[\s\S]*⇒ $/.test(clean(seen)));
+    await pty.write("echo ty");
+    const { sess } = starts.at(-1), before = mine(sess);
+    assert.deepEqual(await dbg.stop(pty, sess), { ended: false });
+    await afterStop(sess, before, null, "after Ctrl+Z");
+    seen = "";
+    await pty.write("ped-$((6*7))\n");
+    await until(() => clean(seen).includes("typed-42"));
   });
 
   test("Stop after the end changes nothing: no second end, nothing typed", async () => {

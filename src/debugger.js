@@ -32,16 +32,19 @@ export function parseEvent(line) {
 const utf8 = new TextDecoder();      // not fatal: a script's bytes need not be UTF-8
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-/** Stop's work in the Linux. bash -c STOP_SH scan SESS SHELL | kill SESS [PID:START ...]. The session's family is its `debug`
- *  process and every process below it, found through the parent pids in /proc/PID/stat; a member is known by pid
- *  and start time, so a pid used again by another process is not one. Never the terminal's shell or anything else
- *  of the visitor's: they are not below `debug`, and a process group is signalled only when all of it is family.
- *  scan: prints "fg" when Ctrl+C would reach the session (its group has the terminal and it does not ignore SIGINT,
- *  as a job put in the background without job control does), else "bg"; then the family, one PID:START a line.
- *  It runs before Ctrl+C, so what Ctrl+C leaves behind (children that ignore SIGINT) is still known afterwards.
- *  kill: the given family and what is below it: frozen (STOP, so that nothing it forks gets away), TERM, CONT, up to
- *  0.3 s, frozen again and KILL; then the session's folder. `debug` itself is never frozen: its shell would report
- *  the job stopped (and `debug` starts nothing after the script). */
+/** Stop's work in the Linux. bash -c STOP_SH scan SESS SHELL | cont SESS [PID:START ...] | kill SESS [PID:START ...].
+ *  The session's family is its `debug` process and every process below it, found through the parent pids in
+ *  /proc/PID/stat; a member is known by pid and start time, so a pid used again by another process is not one. Never
+ *  the terminal's shell or anything else of the visitor's: they are not below `debug`, and a process group is
+ *  signalled only when all of it is family. `debug` itself is never frozen: the terminal's shell, which waits for it,
+ *  would report the job stopped and take its prompt back (and `debug` starts nothing while the script runs).
+ *  scan: freezes the family (SIGSTOP until no new member appears), prints "fg" when Ctrl+C would reach the session
+ *  (its group has the terminal and it does not ignore SIGINT, as a job put in the background without job control
+ *  does), else "bg"; then the family, one PID:START a line. It runs before Ctrl+C, so what Ctrl+C leaves behind
+ *  (children that ignore SIGINT) is still known afterwards, and frozen, nothing can start a program in between.
+ *  cont: after Ctrl+C, once the script has it pending, continues the family.
+ *  kill: the given family and what is below it: frozen, TERM, CONT, up to 0.3 s, frozen again and KILL; then the
+ *  session's folder. */
 const STOP_SH = `
 declare -A par grp beg tpg fam
 look() {
@@ -63,30 +66,47 @@ grow() {
   done
 }
 send() {
-  local p g; local -A whole=()
-  for p in "\${!fam[@]}"; do whole[\${grp[$p]}]=1; done
+  local p g; local -A whole=(); local -a them=()
+  for p in "\${!fam[@]}"; do whole[\${grp[$p]}]=1; [[ $1 == STOP && $p == "$S" ]] || them+=("$p"); done
   for p in "\${!grp[@]}"; do [[ -v fam[$p] ]] || unset "whole[\${grp[$p]}]"; done
   [[ $1 == STOP ]] || for g in "\${!whole[@]}"; do ((g > 1)) && kill -s "$1" -- "-$g"; done
-  for p in "\${!fam[@]}"; do [[ $1 == STOP && $p == "$S" ]] || kill -s "$1" "$p"; done
+  ((\${#them[@]})) && kill -s "$1" -- "\${them[@]}"
 } 2>/dev/null
+# STOP until no new member appears: a frozen process cannot start another
+freeze() { local i n; for i in 1 2 3 4 5 6 7 8; do n=\${#fam[@]}; send STOP; look; grow; ((\${#fam[@]} == n)) && break; done; }
 S=$1
-look
 if [[ $0 == scan ]]; then
+  look
   # SESS comes from an event, which any program of the visitor's can write: it counts only as a \`debug\` below
   # the terminal's shell ($2), where the page typed it
   c=; read -r c 2>/dev/null < "/proc/$S/comm"
   for ((p = S; p > 1 && p != $2; p = \${par[$p]:-0})); do :; done
   [[ $c == debug && $p == "$2" && -v beg[$S] ]] && fam[$S]=\${beg[$S]}
-  grow
+  # frozen from here until cont or kill: what it would start between this list and Ctrl+C would not be on it
+  grow; freeze
   ign=0; [[ -v fam[$S] ]] && while read -r k v; do [[ $k == SigIgn: ]] && ign=$v; done < "/proc/$S/status"
   [[ -v fam[$S] && \${grp[$S]} == "\${tpg[$S]}" ]] && ! ((16#$ign & 2)) && echo fg || echo bg
-  for p in "\${!fam[@]}"; do echo "$p:\${fam[$p]}"; done
+  # \`debug\` first, then its script (cont looks only at those two), then the rest
+  [[ -v fam[$S] ]] && echo "$S:\${fam[$S]}"
+  for p in "\${!fam[@]}"; do [[ \${par[$p]} == "$S" ]] && echo "$p:\${fam[$p]}"; done
+  for p in "\${!fam[@]}"; do [[ $p == "$S" || \${par[$p]} == "$S" ]] || echo "$p:\${fam[$p]}"; done
   exit 0
 fi
-freeze() { for i in 1 2 3 4 5 6 7 8; do n=\${#fam[@]}; send STOP; look; grow; ((\${#fam[@]} == n)) && break; done; }
+if [[ $0 == cont ]]; then
+  # the Ctrl+C just typed waits in the frozen script as a pending SIGINT; continued, it ends before it can start
+  # anything. Waited for up to 0.2 s (a script that ignores SIGINT never has it pending). No pass over /proc: the
+  # list is a few hundred ms old, and a CONT does nothing to a process that is not stopped
+  pending() { local k v; while read -r k v; do [[ $k == ShdPnd: || $k == SigPnd: ]] && ((16#$v & 2)) && return 0; done 2>/dev/null < "/proc/$1/status"; return 1; }
+  w=("\${@:2}"); w=("\${w[@]%%:*}")
+  for i in {1..20}; do [[ \${w[1]} ]] && pending "\${w[1]}" && break; sleep 0.01; done
+  kill -s CONT -- "\${w[@]}" 2>/dev/null
+  exit 0
+fi
+look
 for w in "\${@:2}"; do fam[\${w%%:*}]=\${w#*:}; done
+grow
 # all get TERM while frozen: a script whose child dies first would start the next one before its own TERM came
-grow; freeze; send TERM; send CONT
+freeze; send TERM; send CONT
 for i in 1 2 3 4 5 6; do sleep 0.05; look; grow; ((\${#fam[@]})) || break; done
 freeze; send KILL
 rm -rf "/tmp/.dbg/s.$S"
@@ -159,8 +179,9 @@ export class Debugger {
   }
 
   /** Ends a session and everything it started, and nothing else. From now on each of its stops is answered "x"
-   *  (an EXIT trap still runs). When the session has the terminal, Ctrl+C (pty.write("\x03")), as a person would,
-   *  and up to 1000 ms for its end; at a prompt nothing is typed, so a half-typed line stays. Then what is left of
+   *  (an EXIT trap still runs). Its processes are frozen; when the session has the terminal, Ctrl+C
+   *  (pty.write("\x03")), as a person would, then they go on and get it, and up to 1000 ms for its end; at a prompt
+   *  nothing is typed, so a half-typed line stays. Then what is left of
    *  its family (STOP_SH) is killed and its folder removed. Without an end event, on.end({ sess, status: null }).
    *  -> { ended }: true when the session ended by itself after Ctrl+C, or had already ended. */
   async stop(pty, sess) {
@@ -177,11 +198,15 @@ export class Debugger {
       const [where, ...family] = (await sh("scan", [String(pty.pid)])).stdout.split("\n").filter(Boolean);
       // over and reported: nothing to do (an end event alone is not enough: any program can write one)
       if (!family.length && this.#ended.has(sess)) return { ended: true };
-      if (where === "fg") await pty.write("\x03");
-      // no family: `debug` is gone already, and its end may still be on the way
-      const got = (where === "fg" || !family.length) && await Promise.race([ended.then(() => true), sleep(1000)]);
-      st.killed = !got;
-      await sh("kill", family);      // also after an end: background children ignore Ctrl+C, as with Run
+      let got = false;
+      try {      // the scan froze the family: whatever fails here, the kill below continues or ends it
+        if (where === "fg") { await pty.write("\x03"); await sh("cont", family); }
+        // no family: `debug` is gone already, and its end may still be on the way
+        got = (where === "fg" || !family.length) && await Promise.race([ended.then(() => true), sleep(1000)]);
+      } finally {
+        st.killed = !got;
+        await sh("kill", family);      // also after an end: background children ignore Ctrl+C, as with Run
+      }
       if (got) return { ended: true };
       this.#over(sess); this.#cwd.delete(sess);
       const fn = this.#on?.end;

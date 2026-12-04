@@ -70,7 +70,7 @@ test("toProject: where bash's name of a file is in ~/project", () => {
   for (const out of ["../x.sh", "/usr/local/lib/bash-debug/hook.sh", "a b.sh", "/tmp/x.sh"]) assert.equal(toProject(out, P), null, out);
 });
 
-// ---- beyond the brief ----
+// ---- edge cases: look-back after drops, odd indices and names, breakpoints in two files, odd paths ----
 
 // The look-back a History must equal: every stop's whole state, kept as it came.
 const model = (pushes) => pushes.map(([stop, vars]) => ({ stop, vars: new Map(vars) }));
@@ -227,7 +227,7 @@ test("toProject: paths a script can make", () => {
   assert.equal(toProject("x".repeat(70) + ".sh", P), null);       // a part longer than okPath allows
 });
 
-// ---- fix round 1 ----
+// ---- look-back: what a stop's text, locals and array elements cost; the entry skip and the reply ----
 
 test("History: the stop's own text counts; a 50 MB command alone trips the byte cap", () => {
   const h = new History();
