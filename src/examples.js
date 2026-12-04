@@ -167,6 +167,6 @@ echo "The server answered $status, and the page has $(wc -c < page.html) bytes."
 echo "Its title:"
 grep -o '<title>[^<]*' page.html | cut -d'>' -f2
 
-# More programs: sudo apt update && sudo apt install -y nano
+# More programs: Help, "Distros", has the line for the distro that runs.
 ` }] },
 ];

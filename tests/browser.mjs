@@ -1,13 +1,14 @@
 // The built site in headless Chrome: node tests/browser.mjs [scenario ...]     (all of them without a name)
 //   BASH_URL=https://bash.colombus.fun/ node tests/browser.mjs      the same against the live site (no "norelay", "offline", "debugstart")
 // Build first (node build.mjs). Screenshots go to out/shots/. The "net" scenario needs the internet and says so when it is not there.
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "../tools/serve.mjs";
 import { openPage } from "../tools/chrome.mjs";
 import { createRelay } from "../proxy/server.mjs";
+import { DISTROS } from "../src/distros.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const LIVE = process.env.BASH_URL || "";
@@ -16,20 +17,22 @@ mkdirSync(shots, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const assert = (ok, text) => { if (!ok) throw new Error(text); };
 
-/** A server of the built site on a free port; relay: with the terminal's internet on /wisp/. hold(url): a promise
- *  the answer to that request waits for (a slow or hung download), or null; a number instead: that status, no file. */
-async function site(relay = true, hold = null) {
+/** A server of the built site on a free port; relay: with the terminal's internet on /wisp/. mounts: more of serve()'s
+ *  (a path mounted on a folder that is not there is refused with a 404). hold(url): a promise the answer to that
+ *  request waits for (a slow or hung download), or null; a number instead: that status, no file. */
+async function site(relay = true, mounts = {}, hold = null) {
   if (LIVE) return { url: LIVE, close() {} };
-  const server = await serve(0, { "/": root + "dist/site" });
+  const sent = { img: 0 };      // bytes of disk images the server sent
+  const server = await serve(0, { "/": root + "dist/site", ...mounts }, (path, n) => { if (path.startsWith("/img/")) sent.img += n; });
   if (hold) {
     const [answer] = server.listeners("request"); server.removeAllListeners("request");
     server.on("request", async (req, res) => { const status = await hold(req.url); if (status > 0) res.writeHead(status).end(); else answer(req, res); });
   }
   const url = `http://127.0.0.1:${server.address().port}/`;
   if (relay) server.on("upgrade", createRelay({ origins: [url.slice(0, -1)], log: () => {} }).upgrade);
-  return { url, close() { server.closeAllConnections(); server.close(); } };
+  return { url, sent, close() { server.closeAllConnections(); server.close(); } };
 }
-/** The page, with the Linux up and its prompt in the terminal (the image's prompt is "~/project ⇒"). */
+/** The page, with the Linux up and its prompt in the terminal (every image's prompt is "~/project ⇒"). */
 async function ready(url, size) {
   const page = await openPage(url, size);
   await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
@@ -41,6 +44,45 @@ const click = (page, id) => page.run(`document.getElementById(${JSON.stringify(i
 const state = (page) => page.run(`document.getElementById("state").textContent`);
 const setCode = (page, text) => page.run(`(() => { const ta = document.getElementById("src"); ta.value = ${JSON.stringify(text)}; ta.dispatchEvent(new Event("input")); })()`);
 const example = async (page, id) => { await page.run(`(() => { const s = document.getElementById("examples"); s.value = ${JSON.stringify(id)}; s.dispatchEvent(new Event("change")); })()`); await page.wait(`document.getElementById("ask").open`); await click(page, "ask-yes"); };
+// real key presses, as a keyboard sends them to the element that has the focus
+const KEYS = { ArrowDown: 40, ArrowUp: 38, Enter: 13, Escape: 27, Tab: 9 };
+const press = async (page, ...keys) => { for (const k of keys) for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: KEYS[k] }); };
+const pickD = (page, id) => page.run(`document.querySelector('#distros [data-d="${id}"]').click()`);
+const runs = (page, id, ms = 60000) => page.wait(`T.distro === "${id}" && T.ready && T.screen().endsWith('⇒') && !document.querySelector("#distros button:disabled")`, ms);
+const noticeText = (page) => page.run(`document.getElementById("notice").hidden ? "(no notice)" : document.getElementById("notice-text").textContent`);
+// what the page shows as the chosen distro, everywhere: the remembered choice, the colours, the pressed button, the menu
+const shownDistro = (page) => page.run(`[localStorage.getItem("bash.distro"), document.documentElement.dataset.distro, document.querySelector('#distros [aria-pressed="true"]')?.dataset.d, document.getElementById("distro").value].join()`);
+/** Serves a page's own script changed: each [from, to] replaced once. For a Linux that does not answer, a hook, and
+ *  the like, which the page cannot be made to do from outside. A `from` that is not there is said by page.edits(). */
+async function rewrite(page, file, ...pairs) {
+  const missing = [];
+  let served = 0;
+  page.edits = () => (served ? missing : [`${file} was never fetched`]);
+  page.ws.addEventListener("message", async (m) => {
+    const d = JSON.parse(m.data);
+    if (d.method !== "Fetch.requestPaused" || !d.params.request.url.endsWith("/" + file)) return;
+    try {
+      let js = Buffer.from((await page.send("Fetch.getResponseBody", { requestId: d.params.requestId })).result.body, "base64").toString();
+      for (const [from, to] of pairs) if (js.includes(from)) js = js.replace(from, to); else missing.push(`${file}: ${from}`);
+      served++;
+      const headers = (d.params.responseHeaders || []).filter((h) => !/^content-length$/i.test(h.name));
+      await page.send("Fetch.fulfillRequest", { requestId: d.params.requestId, responseCode: 200, responseHeaders: headers, body: Buffer.from(js).toString("base64") });
+    } catch (e) {      // the page closed meanwhile: nothing to serve. Anything else fails the scenario's clean()
+      if (page.ws.readyState === WebSocket.OPEN) page.logs.push(`EXCEPTION: serving the changed ${file}: ${e.message}`);
+    }
+  });
+  await page.send("Fetch.enable", { patterns: [{ urlPattern: "*/" + file, requestStage: "Response" }] });
+}
+/** The page with a changed script: no service worker (it would answer the script itself), the Linux up. */
+async function rewritten(url, file, ...pairs) {
+  const page = await openPage("about:blank", { width: 1440, height: 900 });
+  await page.send("Page.addScriptToEvaluateOnNewDocument", { source: "delete Navigator.prototype.serviceWorker" });
+  await rewrite(page, file, ...pairs);
+  await page.send("Page.navigate", { url });
+  await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+  assert(!page.edits().length, "the script was not changed as the test needs: " + page.edits().join(" | "));
+  return page;
+}
 // nothing may go wrong quietly: no exception, nothing the content security policy refused (the analytics script is not served here)
 // On the live site Cloudflare adds two scripts of its own to the page (its beacon and an inline one), and the policy
 // refuses both, on purpose. The local runs, where nothing is added, show that the page itself has no inline script.
@@ -62,6 +104,11 @@ const statusLines = `(() => { const s = document.getElementById("state"), was = 
 // the longest message without a file name (Run while a program runs), said as an error, is shown whole, not cut
 const BUSY = "The terminal is busy. End its program (Stop or Ctrl+C), then press Run again";
 const STARTING = "Starting the debugger…", NO_START = "The debugger did not start: press Debug to try again";
+// run before a page's scripts: the distro and the browser bar's colour as the page is when <body> begins, before app.js
+const FIRST = `new MutationObserver((m, o) => { if (document.body) { o.disconnect(); window.first = document.documentElement.dataset.distro + " " + document.querySelector('meta[name="theme-color"]')?.content; } }).observe(document, { childList: true, subtree: true })`;
+// run before a page's scripts: every text the status line shows, from the page's start
+const SAID = `window.said = []; new MutationObserver(() => { const s = document.getElementById("state"); if (s && s.textContent !== window.said.at(-1)) window.said.push(s.textContent); }).observe(document, { childList: true, subtree: true, characterData: true })`;
+const SWITCHING = ["Starting Ubuntu: 11 MB the first time, kept for next time", "Ubuntu runs now. Installed programs and grey files stay behind.", "Press Enter to start Ubuntu, or Escape to stay on Debian"];
 const longestWhole = `(() => { const s = document.getElementById("state"), was = s.textContent, kind = s.dataset.kind;
   s.textContent = ${JSON.stringify(BUSY)}; s.dataset.kind = "err"; const ok = s.scrollHeight <= s.clientHeight + 1; s.textContent = was; s.dataset.kind = kind; return ok; })()`;
 // where its status has a row of its own, the row does not change height with the message: true, or the editor's two tops
@@ -90,6 +137,25 @@ const barRatio = `(() => {
   const lum = (c) => c.slice(0, 3).map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
   const a = lum(rgb(getComputedStyle(document.querySelector("#lines .ln.pc")).boxShadow.match(/rgba?\\([^)]*\\)/)[0])), b = lum(rgb(getComputedStyle(document.getElementById("gut")).backgroundColor));
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); })()`;
+// the package manager's label on a button that is not pressed, on each distro's band: each layer under it (the band,
+// the buttons' row) and the label (its colour at its opacity) drawn as the browser draws them -> "id ratio, ..."
+const labelRatios = `(() => {
+  const px = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const lum = (c) => c.slice(0, 3).map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const html = document.documentElement, was = html.dataset.distro, out = [];
+  for (const id of ${JSON.stringify(DISTROS.map((d) => d.id))}) {
+    html.dataset.distro = id;
+    const small = document.querySelector('#distros button[aria-pressed="false"] small'), layers = [];
+    for (let e = small.parentElement; e; e = e.parentElement) { layers.unshift(getComputedStyle(e).backgroundColor); if (e.tagName === "HEADER") break; }
+    px.globalAlpha = 1; px.clearRect(0, 0, 1, 1);
+    for (const c of layers) { px.fillStyle = c; px.fillRect(0, 0, 1, 1); }
+    const bg = [...px.getImageData(0, 0, 1, 1).data];
+    px.globalAlpha = +getComputedStyle(small).opacity; px.fillStyle = getComputedStyle(small).color; px.fillRect(0, 0, 1, 1);
+    const a = lum([...px.getImageData(0, 0, 1, 1).data]), b = lum(bg);
+    out.push(id + " " + ((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toFixed(2) + (small.offsetParent ? "" : " (not shown)"));
+  }
+  html.dataset.distro = was;
+  return out.join(", "); })()`;
 // a click in the middle of the element lands on it (the tests' click() is el.click(), which a covered button passes)
 const onTop = (page, id) => page.run(`(() => { const el = document.getElementById(${JSON.stringify(id)}), r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })()`);
 // no Latin Extended file has been fetched (a letter of both ranges, like œ, must come from the Latin file)
@@ -115,7 +181,7 @@ const SCENARIOS = {
   async run() {
     const s = await site(), page = await ready(s.url);
     try {
-      assert(/^Debian 13\.\d+ · bash 5\.\d+\.\d+$/.test(await page.run(`document.getElementById("engine").textContent`)), "the chip does not name Debian and bash");
+      assert(/^Debian 13 · bash 5\.\d+\.\d+$/.test(await page.run(`document.getElementById("engine").textContent`)), "the chip does not name Debian and bash");
       assert((await page.run(`document.getElementById("src").value`)).includes("What is your name?"), "the first example is not in the editor");
       assert(+(await page.run(`document.getElementById("split").getAttribute("aria-valuenow")`)) > 80, "the bar between editor and terminal does not say where it is (Lighthouse: aria-required-attr)");
       await click(page, "run");
@@ -413,8 +479,13 @@ const SCENARIOS = {
       await second.run(`document.querySelector('#files [data-path="lib.sh"]').click()`);
       await second.wait(`document.querySelector('#tabs .on .nm').textContent === "lib.sh"`);
       assert((await first.run(`localStorage.getItem("bash.v2")`)) === saved, "the second tab wrote over the first tab's open files");
+      // the second tab may run another distro; the first tab's choice stays
+      await pickD(second, "alpine");
+      await runs(second, "alpine");
+      assert((await first.run(`localStorage.getItem("bash.distro")`)) === null, "the second tab wrote the remembered distro: " + await first.run(`localStorage.getItem("bash.distro")`));
       await first.run("location.reload()");
       await first.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      assert((await first.run("T.distro")) === "debian", "the first tab started the second tab's distro: " + await first.run("T.distro"));
       await first.wait(`T.tree().some((e) => e.path === "first.txt")`, 8000);
       assert(!(await first.run(`T.tree().some((e) => e.path === "main.sh")`)), "the second tab's example reached the first tab's project");
       assert(await first.run(`document.getElementById("notice").hidden`), "the first tab says it keeps nothing");
@@ -793,7 +864,10 @@ const SCENARIOS = {
       await page.run(`document.querySelector("#tabs .on").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
       assert((await page.run(`document.querySelector("#tabs .rn").value`)) === "g.sh", "the tab's rename does not ask for the name alone");
       await page.run(`(() => { const i = document.querySelector("#tabs .rn"); i.value = "g2.sh"; i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
-      await page.wait(`T.tree().some((e) => e.path === "c/b/g2.sh")`, 8000);
+      await page.wait(`T.tree().some((e) => e.path === "c/b/g2.sh")`, 8000).catch(async (e) => {      // what the page was doing: a refused rename, or one that did not end
+        throw new Error(e.message + "\n" + await page.run(`JSON.stringify({ state: document.getElementById("state").textContent, tabs: [...document.querySelectorAll("#tabs .nm")].map((n) => n.textContent),
+          tree: T.tree().map((x) => x.path), editing: document.querySelectorAll(".rn").length })`));
+      });
       assert((await active()) === "tab c/b/g2.sh", "after a tab's rename the keyboard is on " + await active());
       // the one rename refuses another folder, whoever asks it
       await page.run(`document.querySelector("#tabs .on").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
@@ -859,6 +933,19 @@ const SCENARIOS = {
       assert(await page.run(`document.getElementById("theme-btn") === null`), "the light/dark button is still there");
       assert((await page.run(`T.term.options.theme.background`)).toLowerCase() === "#211a23", "the terminal does not have Debian's background");
       await page.shot(shots + "look-b.png");
+      await page.size(1440, 900);      // the window's 1440 px leave the page less; the label shows from 1440 px
+      await page.wait(`document.documentElement.clientWidth === 1440`);
+      const labels = await page.run(labelRatios);
+      assert(labels.split(", ").every((l) => +l.split(" ")[1] >= 4.5 && !l.includes("not shown")), "the package manager's label on a button that is not pressed is under 4.5:1 (or not shown at 1440 px): " + labels);
+      await page.send("Emulation.clearDeviceMetricsOverride");
+      // in forced colours (a contrast theme of the system) the chosen distro is marked by more than its weight
+      await page.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+      await page.wait(`matchMedia("(forced-colors: active)").matches`, 5000);
+      // a pixel of each button's background, as drawn (the computed style still holds the author's colours)
+      const pixel = async (d) => { const r = JSON.parse(await page.run(`JSON.stringify(document.querySelector('#distros [data-d="${d}"]').getBoundingClientRect())`));
+        return (await page.send("Page.captureScreenshot", { format: "png", clip: { x: r.left + 6, y: r.top + r.height / 2, width: 1, height: 1, scale: 1 } })).result.data; };
+      assert((await pixel("debian")) !== (await pixel("ubuntu")), "in forced colours the chosen distro's button looks like the others");
+      await page.send("Emulation.setEmulatedMedia", { features: [] });
       // Run's name is Run (F9 is its shortcut, not part of its name)
       const doc = (await page.send("DOM.getDocument", {})).result.root.nodeId;
       const run = (await page.send("DOM.querySelector", { nodeId: doc, selector: "#run" })).result.nodeId;
@@ -907,6 +994,7 @@ const SCENARIOS = {
       await page.run(`setLook("a")`);
       assert((await page.run("T.look")) === "a", "with storage that throws the look does not switch");
       clean(page);
+      return "labels " + labels;
     } finally { await page.close(); s.close(); }
   },
   // Settings switches to Tiles at once, the choice survives a reload, and A's fonts were not fetched before
@@ -1414,7 +1502,7 @@ const SCENARIOS = {
   // ended session. Debug is never `disabled` (the keyboard would leave it).
   async debugstart() {
     let serve = false;
-    const s = await site(true, (url) => (!serve && url.includes("debug-hook.sh") ? new Promise(() => {}) : null)), page = await ready(s.url);
+    const s = await site(true, {}, (url) => (!serve && url.includes("debug-hook.sh") ? new Promise(() => {}) : null)), page = await ready(s.url);
     const typed = async () => (await page.run("T.screen()")).split("debug script.sh").length - 1;
     const focused = () => page.run("document.activeElement.id || document.activeElement.tagName");
     const says = (text, ms, what) => page.wait(`document.getElementById("state").textContent === ${JSON.stringify(text)}`, ms).catch(async () => { throw new Error(`${what}: ${await state(page)}`); });
@@ -1424,7 +1512,7 @@ const SCENARIOS = {
       assert(!(await page.run("T.dbg().installed")), "the debugger was set up although its file was held back");
       await click(page, "debug");
       await says(STARTING, 5000, "the status line does not say the debugger is starting");
-      await click(page, "debug"); await press(page, "F8", 119);      // while it starts: nothing more
+      await click(page, "debug"); await pressKey(page, "F8", 119);      // while it starts: nothing more
       await says(NO_START, 30000, "the status line does not say the debugger did not start");
       serve = true;      // the request above stays unanswered: a Debug that waited for it would say "did not start" again
       await type(page, "echo idle-$((4 + 4))\r"); await shows(page, "idle-8");
@@ -1435,16 +1523,16 @@ const SCENARIOS = {
       assert((await state(page)).startsWith("Not while debugging"), "New was not refused: " + await state(page));
       // Enter on Next line: line 4 reads a name, so the script runs (waits) until one is typed
       await page.run(`document.getElementById("dbg-next").focus()`);
-      await press(page, "Enter", 13, "\r");
+      await pressKey(page, "Enter", 13, "\r");
       await dbgWait(page, `T.dbg().state === "running"`, 5000);
       assert(await page.run(`document.getElementById("dbg-next").getAttribute("aria-disabled") === "true"`), "Next line does not say it is unavailable while the script runs");
-      await press(page, "Enter", 13, "\r"); await press(page, " ", 32, " "); await press(page, "F7", 118);      // nothing to answer
+      await pressKey(page, "Enter", 13, "\r"); await pressKey(page, " ", 32, " "); await pressKey(page, "F7", 118);      // nothing to answer
       assert((await page.run("T.dbg().state")) === "running" && !(await state(page)).startsWith("The debugger lost"), "a step key acted while the script ran: " + await state(page));
       await type(page, "Ann\r");
       await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 6`, 15000);
       assert((await focused()) === "dbg-next", "after a step the keyboard is not on Next line: " + await focused());
       await page.run(`document.getElementById("dbg-cont").focus()`);
-      await press(page, "Enter", 13, "\r");
+      await pressKey(page, "Enter", 13, "\r");
       await dbgWait(page, `T.dbg().state === "ended"`, 30000);
       await shows(page, "Hello, Ann!");
       assert((await focused()) === "dbg-back", "at the end the keyboard is not on Back: " + await focused());
@@ -1452,7 +1540,7 @@ const SCENARIOS = {
       // a Debug (F8) or a Run the busy terminal refuses leaves the ended session to look back at
       const look = JSON.stringify(await dbgView(page));
       await type(page, "bash -c 'echo held-$((3 + 3)); exec cat'\r"); await shows(page, "held-6");
-      await press(page, "F8", 119);
+      await pressKey(page, "F8", 119);
       await says(BUSY, 10000, "F8 at a busy terminal was not refused");
       assert(JSON.stringify(await dbgView(page)) === look, "a refused Debug threw the look-back away: " + JSON.stringify(await dbgView(page)));
       await page.run(`document.getElementById("state").textContent = ""`);
@@ -1478,7 +1566,7 @@ const SCENARIOS = {
       // says nothing of a busy terminal: the shell's own function `debug` holds the start back a moment
       await type(page, 'debug() { sleep 3; command debug "$@"; }; echo slow-$((3 + 4))\r'); await shows(page, "slow-7");
       await page.run(`(() => { const st = document.getElementById("state"); window.said = []; new MutationObserver(() => said.push(st.textContent)).observe(st, { childList: true, characterData: true, subtree: true }); })()`);
-      await press(page, "F8", 119);
+      await pressKey(page, "F8", 119);
       await page.wait(`T.screen().split("debug script.sh").length === 3`, 15000);
       assert((await state(page)) === STARTING, "while the typed command starts, the status line does not say the debugger is starting: " + await state(page));
       await click(page, "debug");
@@ -1490,13 +1578,13 @@ const SCENARIOS = {
       assert((await page.run(`document.getElementById("dbg-at").textContent`)) === "Stopped", "the band's Stop did not stop the session: " + await page.run(`document.getElementById("dbg-at").textContent`));
       // Run (F9) closes the ended session (the Run key: the "debug" scenario)
       await page.wait("T.screen().endsWith('⇒')", 10000);
-      await press(page, "F9", 120);
+      await pressKey(page, "F9", 120);
       await dbgWait(page, `T.dbg().state === "off"`, 10000);
       // a typed command that never starts a session: the status line says the debugger is starting, then that it did not
       await type(page, "\x03"); await page.wait("T.screen().endsWith('⇒')", 10000);      // the script F9 ran waits for a name
       await type(page, 'debug() { :; }; echo mute-$((2 + 5))\r'); await shows(page, "mute-7");
       await page.run("said.length = 0");
-      await press(page, "F8", 119);
+      await pressKey(page, "F8", 119);
       await says(NO_START, 20000, "a Debug whose session never started is not said");
       const told = await page.run("said");
       assert(told.at(-1) === NO_START && told.slice(0, -1).every((t) => t === STARTING), "until it gave up, the status line did not say the debugger was starting: " + JSON.stringify(told));
@@ -1508,7 +1596,7 @@ const SCENARIOS = {
   // be pressed again, and the next press sets up and starts
   async debugretry() {
     let fail = true;
-    const s = await site(true, (url) => (fail && url.includes("debug-hook.sh") ? 404 : null)), page = await ready(s.url);
+    const s = await site(true, {}, (url) => (fail && url.includes("debug-hook.sh") ? 404 : null)), page = await ready(s.url);
     try {
       await click(page, "debug");
       await page.wait(`document.getElementById("state").textContent.startsWith("The debugger could not be set up")`, 30000)
@@ -1683,6 +1771,451 @@ const SCENARIOS = {
       clean(page);
     } finally { await page.close(); s.close(); }
   },
+  // the picker: typed text and a file just made in the terminal come along at once, the old Linux stops, the terminal
+  // starts empty, a second click while one is answered starts nothing, a running program makes the page ask, the choice is kept
+  async switch() {
+    const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
+    try {
+      const workers = async () => (await page.send("Target.getTargets")).result.targetInfos.filter((t) => t.type === "worker").length;
+      const one = await workers();
+      // every distro a switch started (it sets the colours at once)
+      await page.run(`window.started = []; new MutationObserver(() => started.push(document.documentElement.dataset.distro)).observe(document.documentElement, { attributeFilter: ["data-distro"] })`);
+      // made in the terminal right after a look, so no look of the 2 s takes it before the click: only the last look before the stop can
+      await type(page, "echo before-$((1 + 1))\r"); await shows(page, "before-2");
+      await page.wait(`T.looks >= ${(await page.run("T.looks")) + 1}`, 8000);
+      await type(page, "echo file-$((3 * 3)) > made.txt; echo made-$((2 + 2))\r"); await shows(page, "made-4");
+      await page.run(`(() => { const ta = document.getElementById("src"); ta.value = "echo typed-$((40 + 2))\\n"; ta.dispatchEvent(new Event("input")); })()`);
+      // within the 250 ms: nothing was written into Debian yet. The keyboard on Ubuntu's button; Fedora clicked in the same turn
+      await page.run(`(() => { const b = document.querySelector('#distros [data-d="ubuntu"]'); b.focus(); b.click(); document.querySelector('#distros [data-d="fedora"]').click(); })()`);
+      // while it starts: every control of the picker off, the chosen one busy, the page already in Ubuntu's colours
+      await page.wait(`[...document.querySelectorAll("#distros button, #distro")].every((c) => c.disabled) && document.querySelector('#distros [data-d="ubuntu"]').getAttribute("aria-busy") === "true"`, 10000)
+        .catch(() => { throw new Error("the picker did not say Ubuntu is starting"); });
+      assert((await page.run("document.documentElement.dataset.distro")) === "ubuntu", "the colours did not change at once");
+      await page.wait("T.distro === 'ubuntu' && T.ready && T.screen().endsWith('⇒')", 120000);
+      assert(!(await page.run("started")).includes("fedora"), "a second click while the first was answered started Fedora too: " + await page.run("started"));
+      await page.wait(`document.activeElement === document.querySelector('#distros [data-d="ubuntu"]')`, 5000).catch(async () => { throw new Error("after the switch the keyboard is not on Ubuntu's button but on " + await page.run("document.activeElement.dataset.d || document.activeElement.id || document.activeElement.tagName")); });
+      assert(!(await page.run("T.screen()")).includes("before-2"), "the terminal still shows what Debian printed");
+      for (let i = 0; i < 100 && (await workers()) > one; i++) await sleep(100);
+      assert((await workers()) === one, `Debian was not stopped: ${await workers()} workers run, one Linux had ${one}`);
+      assert((await state(page)).includes("Installed programs and grey files stay behind."), "the switch did not say what stays behind: " + await state(page));
+      assert((await page.run(`document.querySelector('meta[name="theme-color"]').content`)).toLowerCase() === "#300a24", "the browser's bar did not get Ubuntu's colour");
+      assert(await page.run(`[...document.querySelectorAll("#distros button, #distro")].every((c) => !c.disabled && c.getAttribute("aria-busy") === "false") && document.getElementById("distro").value === "ubuntu"`), "the picker is still starting, or its menu does not show Ubuntu");
+      await type(page, "bash script.sh; cat made.txt\r"); await shows(page, "typed-42"); await shows(page, "file-9");
+      assert((await page.run(`localStorage.getItem("bash.distro")`)) === "ubuntu", "the choice is not kept");
+      assert((await page.run(`document.querySelector('#distros [data-d="ubuntu"]').getAttribute("aria-pressed")`)) === "true", "Ubuntu's button is not pressed");
+      // what stays behind is said before the switch: on each button, and with the menu
+      const STAYS = "Starting another distro stops the one that runs; installed programs and grey files stay behind.";
+      assert((await page.run(`document.querySelector('#distros [data-d="arch"]').title`)) === "Arch Linux ARM, pacman: a separate community project that brings Arch Linux to ARM computers. " + STAYS, "Arch's button does not say what Arch Linux ARM is, and what stays behind: " + await page.run(`document.querySelector('#distros [data-d="arch"]').title`));
+      assert((await page.run(`document.querySelector('#distros [data-d="debian"]').title`)) === "Debian, apt. " + STAYS, "Debian's button does not say what stays behind");
+      assert((await page.run(`document.getElementById(document.getElementById("distro").getAttribute("aria-describedby"))?.textContent`)) === STAYS, "the menu does not say what stays behind");
+      await type(page, "sleep 300\r"); await sleep(500);
+      await pickD(page, "fedora");
+      await page.wait(`document.getElementById("ask").open`);
+      assert((await page.run(`document.getElementById("ask-text").textContent`)) === "A program is running in the terminal. Start Fedora anyway? The program is stopped.", "the question is not the one about the program");
+      await page.shot(shots + "switch-ask.png");
+      await click(page, "ask-no");
+      assert((await page.run("T.distro")) === "ubuntu", "No did not keep Ubuntu");
+      assert((await page.run(`[localStorage.getItem("bash.distro"), document.documentElement.dataset.distro, document.querySelector('#distros [aria-pressed="true"]').dataset.d, document.getElementById("distro").value].join()`)) === "ubuntu,ubuntu,ubuntu,ubuntu", "after No the page does not show Ubuntu");
+      // the program still has the terminal: Run says so
+      await click(page, "run");
+      await page.wait(`document.getElementById("state").textContent.includes("busy")`, 10000).catch(() => { throw new Error("after No the program in the terminal does not run"); });
+      await type(page, "\x03"); await sleep(300);
+      await page.run("window.oldPage = true; location.reload()");
+      await page.wait("!window.oldPage && window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      assert((await page.run("T.distro")) === "ubuntu", "a reload forgot the choice");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // a remembered distro that is not offered: Debian, a word why, the files; with another tab's notice, both on the bar
+  async gone() {
+    const s = await site(), page = await ready(s.url);
+    let second = null;
+    try {
+      await type(page, "echo kept > mine.txt\r"); await sleep(2500);      // the tree's look takes it into the store
+      await page.send("Page.addScriptToEvaluateOnNewDocument", { source: FIRST });
+      // a remembered text that is not an id's shape never reaches the page's colours, even one a distro's id is in
+      await page.run(`window.oldPage = true; localStorage.setItem("bash.distro", "Ubuntu"); location.reload()`);
+      await page.wait("!window.oldPage && window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      assert((await page.run("window.first")).toLowerCase() === "debian #7b0a32", "a remembered text of another shape reached the page's colours: " + await page.run("window.first"));
+      assert((await noticeText(page)) === "The distro you used last is not offered here any more. This is Debian; your files are kept.", "no word why: " + await noticeText(page));
+      await page.run(`window.oldPage = true; localStorage.setItem("bash.distro", "gentoo"); location.reload()`);
+      await page.wait("!window.oldPage && window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      assert((await page.run("T.distro")) === "debian", "not Debian");
+      assert((await page.run("window.first")).toLowerCase() === "gentoo #7b0a32", "a distro theme.css does not know did not start in Debian's colours: " + await page.run("window.first"));
+      assert((await page.run(`document.body.innerText`)).includes("The distro you used last (gentoo) is not offered here any more"), "no word why");
+      await type(page, "cat mine.txt\r"); await shows(page, "kept");
+      second = await page.tab(s.url);      // the same Chrome, so the same storage
+      await second.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      // each on a line of its own, as the bar draws them
+      const both = await second.run(`document.getElementById("notice").hidden ? "(no notice)" : document.getElementById("notice-text").textContent`), lines = both.split("\n");
+      assert(lines.length === 2 && lines[0] === "The distro you used last (gentoo) is not offered here any more. This is Debian; your files are kept." && lines[1].startsWith("This project is open in another tab"), "two notices are not two lines of the bar: " + JSON.stringify(both));
+      assert(await second.run(`/^pre/.test(getComputedStyle(document.getElementById("notice-text")).whiteSpace)`), "the bar draws the two notices as one line");
+      clean(page);
+    } finally { await second?.close(); await page.close(); s.close(); }
+  },
+  // a distro that does not start (its image refused): the notice says so, the page goes back to the last distro that
+  // ran, also after a second failure in a row, and a reload brings it with the files; once a Linux runs again, the
+  // failure lines go. In a browser without a service worker (a private window), so bash.started stays empty
+  async startfail() {
+    if (LIVE) return "SKIPPED: needs a server that refuses an image";
+    const { fedora, arch } = JSON.parse(readFileSync(root + "dist/site/version.json", "utf8")).images;
+    const s = await site(true, { ["/" + fedora]: root + "out/refused", ["/" + arch]: root + "out/refused" }), page = await openPage("about:blank");
+    const failed = (name, n) => page.wait(`!document.getElementById("notice").hidden && document.getElementById("notice-text").textContent.split("\\n").filter((l) => l.includes("could not be started")).length === ${n}
+      && document.getElementById("notice-text").textContent.includes("${name} could not be started") && !document.querySelector("#distros button:disabled")`, 60000);
+    try {
+      await page.send("Page.addScriptToEvaluateOnNewDocument", { source: "delete Navigator.prototype.serviceWorker" });
+      await page.send("Page.navigate", { url: s.url });
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      assert((await page.run(`localStorage.getItem("bash.started")`)) === null, "bash.started was written where nothing keeps the download");
+      await setCode(page, "echo before-the-switch\n");
+      await pickD(page, "fedora");
+      await failed("Fedora", 1);
+      const said = await noticeText(page);
+      assert(/^Fedora could not be started \(.+\)\. Reload to go back to Debian; your files are kept\.$/.test(said), "the notice: " + said);
+      assert(await page.run(`!document.getElementById("notice-do").hidden`), "the notice has no reload key");
+      assert((await shownDistro(page)) === "debian,debian,debian,debian", "after the failure the page does not show Debian everywhere: " + await shownDistro(page));
+      await page.shot(shots + "switch-failed.png");
+      // a second failure in a row: still Debian, the one that ran last
+      await pickD(page, "arch");
+      await failed("Arch", 2);
+      assert((await shownDistro(page)) === "debian,debian,debian,debian", "after a second failure the page does not show Debian everywhere: " + await shownDistro(page));
+      assert((await noticeText(page)).split("\n").every((l) => l.endsWith("Reload to go back to Debian; your files are kept.")), "a failure line does not offer Debian: " + await noticeText(page));
+      await page.run("window.oldPage = true"); await click(page, "notice-do");
+      await page.wait("!window.oldPage && window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      assert((await page.run("T.distro")) === "debian", "the reload did not start Debian");
+      await type(page, "cat script.sh\r"); await shows(page, "echo before-the-switch");
+      // two failures again, then Debian chosen: once it runs, the failure lines are gone
+      await pickD(page, "fedora"); await failed("Fedora", 1);
+      await pickD(page, "arch"); await failed("Arch", 2);
+      await pickD(page, "debian");
+      await runs(page, "debian");
+      assert((await noticeText(page)) === "(no notice)", "the failure lines stayed while Debian runs: " + await noticeText(page));
+    } finally { await page.close(); s.close(); }
+  },
+  // nothing is wider than the window, in both looks, with the longest messages; the five buttons from 1200 px, the menu
+  // below that; the menu switches too, and both always show the same
+  async widths() {
+    const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
+    const texts = [BUSY, `${"n".repeat(61)}.sh changed in the terminal while you typed: your text was kept`];      // a name of 64 characters
+    try {
+      for (const look of ["b", "a"]) {
+        await page.run(`setLook(${JSON.stringify(look)})`);
+        for (const w of [1440, 1200, 1199, 1024, 900, 821, 820, 390, 360]) {
+          await page.size(w, w > 820 ? 900 : 780, w <= 820); await page.wait(`innerWidth === ${w}`);
+          for (const t of texts) {
+            const r = await page.run(`(() => { const s = document.getElementById("state"); s.textContent = ${JSON.stringify(t)}; s.dataset.kind = "err";
+              const out = [...document.querySelectorAll("header *")].filter((e) => e.offsetParent && e.getBoundingClientRect().right > innerWidth + 0.5).length;
+              return [document.documentElement.scrollWidth, document.documentElement.clientWidth, out]; })()`);
+            assert(r[0] <= r[1] && !r[2], `${look} at ${w} px: wider than the window with "${t.slice(0, 24)}…": ${r}`);
+          }
+          assert(await page.run(longestWhole), `${look} at ${w} px: the busy message is cut`);
+          // the lines of a switch, the start and what stays behind, are whole too
+          for (const t of SWITCHING) assert(await page.run(`(() => { const s = document.getElementById("state"); s.textContent = ${JSON.stringify(t)}; s.dataset.kind = "wait"; return s.scrollHeight <= s.clientHeight + 1; })()`), `${look} at ${w} px: "${t}" is cut`);
+          if (w <= 820) assert(await page.run(`Math.abs(document.getElementById("distros").getBoundingClientRect().top - document.getElementById("run").getBoundingClientRect().top) < 12`), `${look} at ${w} px: the menu is not on the row of the keys`);
+          const shown = await page.run(`[...document.querySelectorAll("#distros button")].filter((b) => b.offsetParent).length + "/" + !!document.getElementById("distro").offsetParent`);
+          assert(shown === (w >= 1200 ? "5/false" : "0/true"), `${look} at ${w} px: the picker shows ${shown} (buttons/menu)`);
+        }
+      }
+      // the menu, with the keyboard: a value with no press of a pointer before it waits for Enter; Enter starts Alpine,
+      // the buttons show it too, and the keyboard is back on the menu
+      await page.size(1024, 900); await page.wait("innerWidth === 1024");
+      await page.run(`(() => { const m = document.getElementById("distro"); m.focus(); m.value = "alpine"; m.dispatchEvent(new Event("change")); })()`);
+      assert((await state(page)) === "Press Enter to start Alpine, or Escape to stay on Debian", "a change with no press of a pointer did not wait for Enter: " + await state(page));
+      await press(page, "Enter");
+      await page.wait("T.distro === 'alpine' && T.ready && T.screen().endsWith('⇒')", 120000);
+      assert((await page.run(`document.querySelector('#distros [aria-pressed="true"]').dataset.d + " " + document.getElementById("distro").value + " " + document.activeElement.id`)) === "alpine alpine distro", "the buttons and the menu do not both show Alpine, or the keyboard left the menu");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // text typed while a Linux starts is in the store once it runs, at the page's first start and at a switch. Typed
+  // three times in one go right after the starting Linux said what it is (it sets the colours again then), so just
+  // before it gets the files, with the 250 ms after the last key still to run
+  async keeptyped() {
+    const s = await site(), page = await openPage("about:blank");
+    const TYPE = `window.typeAt = (text) => new MutationObserver((m, o) => {
+      if (document.getElementById("engine")?.textContent !== "Starting Linux…") return;
+      o.disconnect();
+      const ta = document.getElementById("src");
+      for (const i of [1, 2, 3]) { ta.value = text + i + "\\n"; ta.dispatchEvent(new Event("input")); }
+    }).observe(document, { subtree: true, attributeFilter: ["data-distro"] });`;      // document: <html> is not there yet at the page's start
+    const stored = (text, when) => page.wait(`${idbGet("script.sh")}.then((v) => v === ${JSON.stringify(text)})`, 5000)
+      .catch(async () => { throw new Error(`text typed ${when} is not in the store: it holds ${JSON.stringify(await page.run(idbGet("script.sh")))}, the editor ${JSON.stringify(await page.run(`document.getElementById("src").value`))}`); });
+    try {
+      const { identifier } = (await page.send("Page.addScriptToEvaluateOnNewDocument", { source: TYPE + `typeAt("echo at-start-");` })).result;
+      await page.send("Page.navigate", { url: s.url });
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      await stored("echo at-start-3\n", "while the page's first Linux started");
+      await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });      // the reload below types nothing
+      await page.run(`typeAt("echo at-switch-")`);
+      await pickD(page, "ubuntu");
+      await runs(page, "ubuntu");
+      await stored("echo at-switch-3\n", "while Ubuntu started");
+      await page.run("window.oldPage = true; location.reload()");
+      await page.wait("!window.oldPage && window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      assert((await page.run(`document.getElementById("src").value`)) === "echo at-switch-3\n", "after a reload the editor does not show the text typed while Ubuntu started");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // the menu (under 1200 px) with real keys: a value an arrow key brings waits for Enter, and the status line says so;
+  // Escape or leaving the menu brings back the distro that runs; nothing starts on the way
+  async menukeys() {
+    const s = await site(), page = await ready(s.url, { width: 1024, height: 768 });
+    try {
+      await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await page.run(`window.started = []; new MutationObserver(() => started.push(document.documentElement.dataset.distro)).observe(document.documentElement, { attributeFilter: ["data-distro"] })`);
+      const menu = () => page.run(`document.getElementById("distro").value + " " + (document.activeElement.id || document.activeElement.tagName)`);
+      const nothingStarted = async (after) => {
+        await page.wait(`T.looks >= ${(await page.run("T.looks")) + 1}`, 8000);      // a switch that was started would be under way by now
+        assert((await page.run("started.length")) === 0 && (await page.run("T.distro")) === "fedora", `${after} started a distro: ${await page.run("started.join()")}`);
+        assert((await page.run(`document.getElementById("distro").value`)) === "fedora", `${after} the menu does not show Fedora, which runs: ` + await menu());
+        assert(!(await state(page)).startsWith("Press Enter"), `${after} the status line still says to press Enter`);
+      };
+      await page.run(`document.getElementById("distro").focus()`);
+      await press(page, "ArrowDown");
+      assert((await state(page)) === "Press Enter to start Ubuntu, or Escape to stay on Debian", "after ArrowDown the status line says: " + await state(page));
+      await press(page, "ArrowDown");
+      assert((await state(page)) === "Press Enter to start Fedora, or Escape to stay on Debian", "after a second ArrowDown the status line says: " + await state(page));
+      assert((await page.run("started.length")) === 0, "an arrow key started a distro: " + await page.run("started.join()"));
+      await press(page, "Enter");
+      await runs(page, "fedora", 120000);
+      assert((await page.run("started.join()")) === "fedora,fedora", "on the way to Fedora another distro started: " + await page.run("started.join()"));
+      assert((await menu()) === "fedora distro", "after the switch the menu or the keyboard is not right: " + await menu());
+      await page.run("started.length = 0");
+      await press(page, "ArrowDown");
+      assert((await page.run(`document.getElementById("distro").value`)) === "arch", "ArrowDown did not move the menu to Arch");
+      await press(page, "Escape");
+      await nothingStarted("ArrowDown then Escape");
+      assert((await menu()) === "fedora distro", "after Escape the keyboard left the menu: " + await menu());
+      // back on the distro that runs: nothing to wait for
+      await press(page, "ArrowDown", "ArrowUp");
+      assert(!(await state(page)).startsWith("Press Enter"), "back on Fedora, which runs, the status line says: " + await state(page));
+      await press(page, "ArrowDown", "Tab");
+      await nothingStarted("ArrowDown then Tab");
+      // a note the status line had before the wait is there again after it
+      await type(page, "rm script.sh\r");
+      const gone = await page.wait(`(t => t.includes("deleted in the terminal") && t)(document.getElementById("state").textContent)`, 10000);
+      await page.run(`document.getElementById("distro").focus()`);
+      await press(page, "ArrowDown", "Escape");
+      assert((await state(page)) === gone, `after ArrowDown and Escape the status line does not say "${gone}" again: ` + await state(page));
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // the menu's open list (F4, Alt+ArrowDown, a press of the mouse) with real keys and a real mouse. The browser takes
+  // what is highlighted there also on Escape, with no key the page sees: after the keyboard it waits for Enter on the
+  // closed menu; after a press of the mouse (as after a touch) it switches at once
+  async menulist() {
+    const s = await site(), page = await ready(s.url, { width: 1024, height: 768 });
+    try {
+      await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await page.run(`window.started = []; new MutationObserver(() => started.push(document.documentElement.dataset.distro)).observe(document.documentElement, { attributeFilter: ["data-distro"] })`);
+      const key = async (k, code, modifiers = 0) => { for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code, modifiers }); await sleep(150); };
+      const waits = async (after) => {
+        await page.wait(`T.looks >= ${(await page.run("T.looks")) + 1}`, 8000);      // a switch that was started would be under way by now
+        assert((await page.run("started.length")) === 0 && (await page.run("T.distro")) === "debian", `${after} started a distro: ${await page.run("started.join()")}`);
+        assert((await state(page)) === "Press Enter to start Ubuntu, or Escape to stay on Debian", `${after}: the status line says: ` + await state(page));
+      };
+      const menu = () => page.run(`document.getElementById("distro").value`);
+      // (a) F4 opens the list, Escape closes it: nothing starts, the wait line; Escape again puts Debian back
+      await page.run(`document.getElementById("distro").focus()`);
+      await key("F4", 115); await key("ArrowDown", 40); await key("Escape", 27);
+      await waits("F4, ArrowDown, Escape");
+      await key("Escape", 27);
+      assert((await menu()) === "debian" && !(await state(page)).startsWith("Press Enter"), `Escape on the closed menu did not put Debian back: ${await menu()}, "${await state(page)}"`);
+      // (d) a keyboard wait, then a press of the mouse and a pick of the distro that runs: the wait ends, nothing starts
+      const mouse = async () => { const r = JSON.parse(await page.run(`JSON.stringify(document.getElementById("distro").getBoundingClientRect())`));
+        for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: r.left + r.width / 2, y: r.top + r.height / 2, button: "left", clickCount: 1 }); await sleep(150); };
+      await key("ArrowDown", 40);
+      assert((await state(page)) === "Press Enter to start Ubuntu, or Escape to stay on Debian", "after ArrowDown the status line says: " + await state(page));
+      await mouse(); await key("ArrowUp", 38); await key("Enter", 13);
+      await page.wait(`T.looks >= ${(await page.run("T.looks")) + 1}`, 8000);
+      assert((await page.run("started.length")) === 0 && (await menu()) === "debian", `a press of the mouse and a pick of Debian started a distro (${await page.run("started.join()")}) or the menu shows ${await menu()}`);
+      assert(!(await state(page)).startsWith("Press Enter"), "after a press of the mouse and a pick of Debian, which runs, the status line still says: " + await state(page));
+      // (b) Alt+ArrowDown opens it, Enter closes it: the wait line; Enter on the closed menu starts Ubuntu
+      await key("ArrowDown", 40, 1); await key("ArrowDown", 40); await key("Enter", 13);
+      await waits("Alt+ArrowDown, ArrowDown, Enter");
+      await key("Enter", 13);
+      await runs(page, "ubuntu", 120000);
+      // (c) a press of the mouse opens it: ArrowDown, Enter there starts Ubuntu at once
+      await pickD(page, "debian"); await runs(page, "debian");
+      await page.run("started.length = 0");
+      await mouse(); await key("ArrowDown", 40); await key("Enter", 13);
+      await page.wait(`started.includes("ubuntu")`, 3000).catch(async () => { throw new Error(`a press of the mouse, ArrowDown, Enter did not start Ubuntu at once: "${await state(page)}"`); });
+      await runs(page, "ubuntu");
+      // (e) a touch on the menu, then the change a phone's own picker gives: Fedora starts at once
+      await page.run("started.length = 0");
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      const m = JSON.parse(await page.run(`JSON.stringify(document.getElementById("distro").getBoundingClientRect())`)), at = { x: m.left + m.width / 2, y: m.top + m.height / 2 };
+      await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] }); await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await page.run(`(() => { const m = document.getElementById("distro"); m.value = "fedora"; m.dispatchEvent(new Event("change")); })()`);
+      await page.wait(`started.includes("fedora")`, 3000).catch(async () => { throw new Error(`a touch on the menu and a change did not start Fedora at once: "${await state(page)}"`); });
+      await runs(page, "fedora");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // a Linux that does not answer never leaves the picker dead: no answer to "is a program running?" asks the
+  // question; no answer to the last look goes on without it. Either way the new distro runs
+  async stuck() {
+    const s = await site();
+    const page = await rewritten(s.url, "shell.js", ["constructor(vm) { this.#vm = vm; }", "constructor(vm) { this.#vm = vm; (globalThis.shells ??= []).push(this); }"],
+      ["async list() {", "async list() { if (globalThis.noList?.has(this)) await new Promise(() => {});"],
+      ["async busy() {", "async busy() { if (globalThis.noBusy?.has(this)) await new Promise(() => {});"]);
+    const notDead = (id, after) => page.wait(`document.getElementById("ask").open || (T.distro === "${id}" && T.ready && !document.querySelector("#distros button:disabled"))`, 30000)
+      .catch(async () => { throw new Error(`${after}: no question and no ${id} after 30 s; the buttons: ` + await page.run(`[...document.querySelectorAll("#distros button")].map((b) => b.dataset.d + (b.disabled ? " off" : "")).join()`) + "; the status line: " + await state(page)); });
+    try {
+      // (a) Debian answers nothing at all
+      await page.run("globalThis.noBusy = globalThis.noList = new Set(shells)");
+      await pickD(page, "ubuntu");
+      await notDead("ubuntu", "Debian does not answer");
+      assert(await page.run(`document.getElementById("ask").open`), "a Linux that does not say whether a program runs was not asked about");
+      await click(page, "ask-yes");
+      await runs(page, "ubuntu", 60000);
+      // (b) Ubuntu answers the question but not the last look (its looks every 2 s hang too, so the queue waits behind one)
+      await page.run("globalThis.noList = new Set(shells)");
+      await pickD(page, "fedora");
+      // the status line says Fedora is starting while the page still waits for Ubuntu's look
+      await page.wait(`document.getElementById("state").textContent.startsWith("Starting Fedora")`, 2000).catch(async () => { throw new Error("while the last look waits the status line does not say Fedora is starting: " + await state(page)); });
+      await notDead("fedora", "Ubuntu's looks do not answer");
+      await runs(page, "fedora", 60000);
+      await type(page, "[ -s script.sh ] && echo files-$((2 + 5))\r"); await shows(page, "files-7");
+    } finally { await page.close(); s.close(); }
+  },
+  // a Linux that ended (poweroff): a click on its own button starts it again, and the notice that it ended goes once
+  // a Linux runs; also when another distro starts
+  async ended() {
+    const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
+    const ENDED = "The Linux in this tab ended";
+    try {
+      await type(page, "sudo poweroff\r");
+      await page.wait(`!document.getElementById("notice").hidden && document.getElementById("notice-text").textContent.includes(${JSON.stringify(ENDED)})`, 40000);
+      await pickD(page, "debian");
+      await runs(page, "debian", 30000).catch(async () => { throw new Error("a click on the button of the Linux that ended did not start it: " + await state(page)); });
+      assert((await noticeText(page)) === "(no notice)", "the notice that the Linux ended stayed while Debian runs: " + await noticeText(page));
+      await type(page, "sudo poweroff\r");
+      await page.wait(`!document.getElementById("notice").hidden && document.getElementById("notice-text").textContent.includes(${JSON.stringify(ENDED)})`, 40000);
+      await pickD(page, "ubuntu");
+      await runs(page, "ubuntu");
+      assert((await noticeText(page)) === "(no notice)", "the notice that Debian ended stayed while Ubuntu runs: " + await noticeText(page));
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // the hook before a switch (a debug session ends there): called only after the question, never on No; false stops
+  // the switch; awaited while the old Linux still runs
+  async hook() {
+    const s = await site();
+    const page = await rewritten(s.url, "app.js", ["async function beforeSwitch() {}", "async function beforeSwitch() { return window.hook?.(); }"]);
+    try {
+      await page.run("window.calls = 0; window.hook = () => { calls++; }");
+      await type(page, "sleep 300\r"); await sleep(500);
+      await pickD(page, "fedora");
+      await page.wait(`document.getElementById("ask").open`, 10000);
+      await click(page, "ask-no");
+      assert((await page.run("calls")) === 0, "the hook was called before the question was answered, or on No");
+      await type(page, "\x03"); await page.wait("T.screen().endsWith('⇒')", 10000);
+      await page.run("window.hook = () => { calls++; return false; }");
+      await pickD(page, "fedora");
+      await page.wait("calls === 1", 10000);
+      await page.wait(`T.looks >= ${(await page.run("T.looks")) + 1}`, 8000);      // a switch that went on would be under way by now
+      assert((await page.run("T.distro")) === "debian" && (await page.run("T.ready")), "a hook that said false did not stop the switch: " + await page.run("T.distro"));
+      assert((await shownDistro(page)) === ",debian,debian,debian" && (await page.run(`!document.querySelector("#distros button:disabled")`)), "after a hook said false the picker does not show Debian: " + await shownDistro(page));
+      await page.run(`window.hook = async () => { calls++; await new Promise((ok) => setTimeout(ok, 1000)); window.alive = T.ready && T.distro === "debian"; }`);
+      await pickD(page, "ubuntu");
+      await runs(page, "ubuntu");
+      assert((await page.run("calls")) === 2 && (await page.run("window.alive")) === true, "the hook was not awaited while Debian still ran: " + await page.run("window.alive"));
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // notices about a Linux go once another runs: Fedora's memory note (made to show here, where Fedora gets enough)
+  async memnote() {
+    const s = await site();
+    const page = await rewritten(s.url, "distros.js", ["memTotalKiB < 320000", "memTotalKiB < 1e12"]);
+    try {
+      await pickD(page, "fedora");
+      await runs(page, "fedora");
+      assert((await noticeText(page)).startsWith("This browser gave the Linux too little memory for dnf"), "Fedora's memory note did not show: " + await noticeText(page));
+      await pickD(page, "debian");
+      await runs(page, "debian");
+      assert((await noticeText(page)) === "(no notice)", "Fedora's memory note stayed while Debian runs: " + await noticeText(page));
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // the service worker keeps only a whole answer of an image, and an open-ended Range is the network's to answer
+  async keepimage() {
+    if (LIVE) return "SKIPPED: fetches an image that is not there";
+    const alpine = "/" + JSON.parse(readFileSync(root + "dist/site/version.json", "utf8")).images.alpine;
+    const s = await site(), page = await ready(s.url);
+    try {
+      assert(await page.run("!!navigator.serviceWorker.controller"), "no service worker in control");
+      // a link or a request to a made-up image of the distro that runs leaves what is kept as it was (any site can link one)
+      const kept = `caches.open("bash-image-v1").then(async (c) => (await c.keys()).map((r) => new URL(r.url).pathname + new URL(r.url).search).sort().join())`;
+      await page.wait(`${kept}.then(async (a) => { await new Promise((ok) => setTimeout(ok, 500)); return a.includes("/img/debian-") && a === await ${kept}; })`, 30000);
+      const before = await page.run(kept), MADE_UP = "/img/debian-000000000000.bin";
+      const tab = await page.tab(s.url + MADE_UP.slice(1));
+      await sleep(1000); await tab.close();
+      assert((await page.run(kept)) === before, `a link to ${MADE_UP} changed what is kept: ${await page.run(kept)}`);
+      const statuses = await page.run(`Promise.all([fetch("${MADE_UP}"), fetch("${MADE_UP}", { headers: { Range: "bytes=0-262143" } })].map((p) => p.then((r) => r.status))).then((s) => s.join())`);
+      await sleep(500);
+      assert(statuses === "404,404" && (await page.run(kept)) === before, `a fetch of ${MADE_UP} (${statuses}) changed what is kept: ${await page.run(kept)}`);
+      const OLD = "/img/alpine-000000000000.bin";
+      assert((await page.run(`fetch("${OLD}").then((r) => r.status)`)) === 404, "an image that is not there was answered");
+      await sleep(500);      // a put would be a moment after the answer
+      assert(!(await page.run(`caches.open("bash-image-v1").then((c) => c.match("${OLD}")).then(Boolean)`)), "a 404 was kept as an image");
+      const size = await page.run(`fetch("${alpine}").then((r) => r.arrayBuffer()).then((b) => b.byteLength)`);
+      await page.wait(`caches.open("bash-image-v1").then((c) => c.match("${alpine}")).then(Boolean)`, 10000);
+      const r = await page.run(`fetch("${alpine}", { headers: { Range: "bytes=1000-" } }).then(async (r) => [r.status, r.headers.get("Content-Range"), (await r.arrayBuffer()).byteLength].join())`);
+      assert(r === `206,bytes 1000-${size - 1}/${size},${size - 1000}`, "an open-ended Range was not answered as asked: " + r);
+    } finally { await page.close(); s.close(); }
+  },
+  // every distro boots in the page, shows what it is, and runs a script. Last and slow: each distro's image is
+  // fetched for the first time; every wait is for the new page's own Linux (a mark on the old page tells them apart)
+  async everydistro() {
+    const s = await site(), page = await ready(s.url), took = [];
+    try {
+      for (const source of [FIRST, SAID]) await page.send("Page.addScriptToEvaluateOnNewDocument", { source });
+      const OLD = "/img/alpine-000000000000.bin";      // an older Alpine image, kept whole and as a chunk: the first Alpine request removes both
+      const reload = async (id) => {
+        await page.run(`window.oldPage = true; localStorage.setItem("bash.distro", ${JSON.stringify(id)}); location.reload()`);
+        await page.wait("!window.oldPage && window.T && T.ready && T.screen().endsWith('⇒')", 180000).catch(async () => { throw new Error(`${id}: no prompt in 180 s; the page logged:\n${page.logs.slice(-10).join("\n")}`); });
+      };
+      const said = () => page.run("window.said.join(' | ')");
+      // the service worker's store of images no longer grows (two looks half a second apart agree)
+      const settled = `caches.open("bash-image-v1").then(async (c) => { const n = (await c.keys()).length; await new Promise((ok) => setTimeout(ok, 500)); return n > 0 && n === (await c.keys()).length; })`;
+      // Help shows each distro's install line, the one the go/no-go test runs, as one list item per distro
+      await click(page, "help-btn");
+      const items = await page.run(`[...document.querySelectorAll("#installs li")].map((li) => li.innerText)`);
+      assert(items.length === DISTROS.length, `Help lists ${items.length} install lines, not ${DISTROS.length}: ${items.join(" | ")}`);
+      for (const d of DISTROS) assert(items.includes(`${d.name}, ${d.pm}: ${d.install}`), `Help does not show ${d.name}'s install line "${d.name}, ${d.pm}: ${d.install}"; it shows: ${items.join(" | ")}`);
+      await page.run(`document.getElementById("help").close()`);
+      for (const id of ["ubuntu", "fedora", "arch", "alpine", "debian"]) {
+        const t0 = Date.now(), name = { ubuntu: "Ubuntu", fedora: "Fedora", arch: "Arch", alpine: "Alpine", debian: "Debian" }[id];
+        if (id === "alpine") await page.run(`caches.open("bash-image-v1").then((c) => Promise.all([c.put("${OLD}", new Response("old")), c.put("${OLD}?chunk=0", new Response("old"))]))`);
+        await reload(id);
+        took.push(`${id} ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+        // the first start says what it fetches (Debian started before this loop)
+        const first = id === "debian" ? "Starting Debian…" : new RegExp(`^Starting ${name}: \\d+ MB the first time, kept for next time$`);
+        assert((await page.run("window.said")).some((t) => (typeof first === "string" ? t === first : first.test(t))), `${id}: the status line never said how it starts: ${await said()}`);
+        if (id === "alpine") assert(!(await page.run(`caches.open("bash-image-v1").then(async (c) => (await c.keys()).some((r) => r.url.includes("alpine-000000000000")))`)), "an older Alpine image is still kept");
+        // kept: the next start fetches no byte of the image
+        await page.wait(settled, 30000);
+        const before = s.sent?.img;
+        await reload(id);
+        if (!LIVE) assert(s.sent.img === before, `${id}: the second start fetched ${s.sent.img - before} bytes of the image: it is not kept`);
+        assert((await page.run("window.said")).includes(`Starting ${name}…`), `${id}: the second start did not say it plainly: ${await said()}`);
+        assert((await page.run("T.distro")) === id, `T.distro is not ${id}`);
+        assert((await page.run("document.documentElement.dataset.distro")) === id, `data-distro is not ${id}`);
+        // the remembered distro's colours from the first paint, the browser's bar too
+        assert((await page.run(`window.first === "${id} " + getComputedStyle(document.documentElement).getPropertyValue("--band").trim()`)), `${id}: the page did not start in its colours: ` + await page.run("window.first"));
+        const chip = await page.run(`document.getElementById("engine").textContent`);
+        assert(chip.startsWith(name + " ") && / · bash 5\.\d+\.\d+$/.test(chip), `${id}: the chip does not say what runs: ${JSON.stringify(chip)}`);
+        assert(await page.run(`JSON.parse(localStorage.getItem("bash.started")).includes(${JSON.stringify(id)})`), `${id}: bash.started does not have it`);
+        assert(await page.run(`document.getElementById("notice").hidden`), `${id}: a notice: ` + await page.run(`document.getElementById("notice-text").textContent`));
+        await type(page, "clear; echo $(uname -m)-$(id -un)\r"); await shows(page, "aarch64-user");
+        await click(page, "run"); await shows(page, "What is your name?");
+        await type(page, "\x03");
+      }
+      clean(page);
+      return took.join(", ");
+    } finally { await page.close(); s.close(); }
+  },
 };
 // a finger on the middle of an element (touch emulation on): what is there gets the tap, as on a phone
 const tap = async (page, id) => {
@@ -1692,7 +2225,7 @@ const tap = async (page, id) => {
 };
 const dbgView = (page) => page.run("JSON.stringify(T.dbg())").then(JSON.parse);
 // a key pressed and let go, as the keyboard does it; text: what it types (Enter, Space activate a button)
-const press = async (page, key, code, text) => { for (const type of [text ? "keyDown" : "rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key, code: key === " " ? "Space" : key, windowsVirtualKeyCode: code, ...(type === "keyDown" ? { text } : {}) }); };
+const pressKey = async (page, key, code, text) => { for (const type of [text ? "keyDown" : "rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key, code: key === " " ? "Space" : key, windowsVirtualKeyCode: code, ...(type === "keyDown" ? { text } : {}) }); };
 // a wait on the debugger that says, when it times out, where the session was
 const dbgWait = (page, cond, ms) => page.wait(cond, ms).catch(async (e) => {
   throw new Error(`${e.message}\nT.dbg(): ${await page.run("JSON.stringify(T.dbg())")}\nstatus: ${await state(page)}\nterminal: ${(await page.run("T.screen()")).slice(-600)}`);

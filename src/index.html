@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>bash: write and run shell scripts on a real Linux in your browser</title>
-<meta name="description" content="Write bash scripts and run them in a real Linux terminal, in the browser. Debian and the real bash run inside this tab: nothing to install.">
+<meta name="description" content="Write bash scripts and run them in a real Linux terminal in your browser: Debian, Ubuntu, Fedora, Arch or Alpine. Nothing to install.">
 <link rel="canonical" href="https://bash.colombus.fun/">
 <meta property="og:title" content="bash: shell scripts and a Linux terminal in your browser">
-<meta property="og:description" content="The real bash on Debian, running inside a browser tab. An editor for your scripts, a terminal to run them. Nothing to install.">
+<meta property="og:description" content="The real bash on Debian, Ubuntu, Fedora, Arch or Alpine, running inside a browser tab. An editor for your scripts, a terminal to run them. Nothing to install.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://bash.colombus.fun/">
 <meta name="theme-color" content="#7B0A32">
@@ -23,7 +23,8 @@
 <header class="band">
   <h1 class="mark">bash<span aria-hidden="true">.</span><span class="sr"> scripts and a Linux terminal</span></h1>
   <div class="distros" id="distros" role="group" aria-label="Linux distro">
-    <button aria-pressed="true" disabled><i></i>Debian <small>apt</small></button>
+    <select id="distro" aria-label="Linux distro" aria-describedby="distro-about" disabled></select>
+    <span id="distro-about" hidden>Starting another distro stops the one that runs; installed programs and grey files stay behind.</span>
   </div>
   <p class="state" id="state" role="status" aria-live="polite" data-kind="wait">Linux is starting…</p>
   <span class="dbg-bar" id="dbg-bar" hidden></span>
@@ -123,9 +124,19 @@
   <h3>Settings</h3>
   <p>The page's look: Distro colours (the colours of the Linux that runs) or Tiles (dark, three tiles side by side on a wide screen). The choice is kept in this browser.</p>
   <h3>What runs here</h3>
-  <p><b>Debian 13</b> with the real <b>bash</b>, on a Linux kernel that runs inside this tab (<a href="https://github.com/pithings/unkernel" rel="noopener">unkernel</a>, WebAssembly). Your scripts run on your own computer, not on a server. You are the user <code>user</code>, and <code>sudo</code> asks for no password. The first visit downloads about 10 MB; after that it starts in a second, also without internet.</p>
-  <h3>Installing programs, and the internet</h3>
-  <p><code>sudo apt update</code>, then <code>sudo apt install nano</code> (or <code>vim</code>, <code>man-db</code>, <code>shellcheck</code>, <code>jq</code>…) installs a program, until the page is reloaded. <code>curl</code> and <code>wget</code> reach web sites (http and https). A browser cannot open such connections itself, so they go through a relay of this site, which has limits: web ports only, a speed limit shared by all visitors, and a limit on new connections. The relay keeps a log of the time, your internet address and the name of the site you connected to, to stop misuse; an https connection's content it cannot read.</p>
+  <p>A real Linux with the real <b>bash</b>, on a Linux kernel that runs inside this tab (<a href="https://github.com/pithings/unkernel" rel="noopener">unkernel</a>, WebAssembly). Your scripts run on your own computer, not on a server. You are the user <code>user</code>, and <code>sudo</code> asks for no password. The button beside the word Terminal shows which Linux runs and its bash version, as the Linux itself reports them.</p>
+  <p>The very first visit downloads the kernel and the page, about 6 MB. A distro's first start adds 7 to 11 MB of its disk image; the status line says how much. The browser keeps all of it for next time, so the next start takes about a second, also without internet. It keeps more as you use that Linux. The browser's "clear site data" removes all of it, and your kept files with it.</p>
+  <h3>Distros</h3>
+  <p>Five Linux distributions are on offer. In a wide window the band at the top has a button for each; in a narrower one, a menu. Choosing another starts that Linux with your project's text files in it. If a program is running in the terminal, the page asks first. Your choice is kept in this browser. All five run ARM64 programs: <code>uname -m</code> says <code>aarch64</code>.</p>
+  <p>Each distro installs programs with its own package manager. These lines install nano (htop on Arch); put another program's name in its place:</p>
+  <ul id="installs"></ul>
+  <p>The first install takes 1 to 2 seconds on Alpine, about half a minute on Debian and on Arch, about a minute on Ubuntu, and one and a half to two and a half minutes on Fedora. Ubuntu and Fedora download their package lists first (about 23 MB and 35 MB). An install takes longer when others use the site's internet at the same time.</p>
+  <p>Installed programs and the package lists live in memory. A reload or a switch to another distro removes them, and the next install fetches the lists again. Your project's text files stay; files shown grey do not come along to another distro. Files outside <code>~/project</code> do not come along either, and a file made runnable with <code>chmod +x</code> needs it again, also after a reload. As an image grows older, an install may need fresh package lists first, for example <code>sudo apt update</code> on Debian. A full upgrade (<code>apt upgrade</code>, <code>dnf upgrade</code>, <code>pacman -Syu</code>) does not fit: the Linux has too little room for it.</p>
+  <p>Fedora's <code>dnf</code> needs more memory than some browsers give the Linux. Where it gets too little, the page says so when Fedora starts.</p>
+  <p>Arch here is Arch Linux ARM, a separate community project that brings Arch Linux to ARM computers. It comes without manual pages. If a program you just installed there will not start, with an error that names <code>GLIBC</code> or a <code>.so</code> file, the image is older than Arch's packages.</p>
+  <p>Alpine's <code>sudo</code> is a small stand-in: <code>sudo command</code> works, most of sudo's options do not.</p>
+  <h3>The internet</h3>
+  <p><code>curl</code> reaches web sites (http and https). A browser cannot open such connections itself, so they go through a relay of this site, which has limits: web ports only, one speed limit for all visitors together (1 MB per second for downloads), and a limit on new connections. The relay keeps a log of the time, your internet address and the name of the site you connected to, to stop misuse; an https connection's content it cannot read.</p>
   <h3>Different from a real computer</h3>
   <p>The processor is emulated, so a long loop runs about ten times slower than on a PC. Everything you install or change outside <code>~/project</code> is in memory and is gone on reload. <code>ping</code>, <code>ssh</code> and other ports than the web's do not get out.</p>
   <h3>Visits</h3>
@@ -148,7 +159,7 @@
   <p id="ask-text"></p>
   <form method="dialog">
     <button class="key stop" id="ask-yes" value="yes"></button>
-    <button class="text" value="" autofocus>Cancel</button>
+    <button class="text" id="ask-no" value="" autofocus>Cancel</button>
   </form>
 </dialog>
 <noscript><p style="padding:16px">This page runs bash in the browser, so it needs JavaScript.</p></noscript>

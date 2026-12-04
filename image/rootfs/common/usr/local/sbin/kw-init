@@ -1,0 +1,45 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Adapted from unkernel's guest/distro/debian/rootfs/usr/local/sbin/kw-init (Copyright (C) 2026 Pooya Parsa
+# <pooya@pi0.io>): the same PID 1 without sysv-rc's services and the x86 binfmt, so it fits any distro with bash
+# and util-linux's setsid. The base execs /usr/local/sbin/kw-init before /sbin/init, so the distro's own init
+# (systemd on Arch) is left as it is and never runs.
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+if [ $$ != 1 ]; then
+	echo "kw-init: not PID 1" >&2
+	exit 1
+fi
+/usr/lib/kw/rc
+/usr/lib/kw/welcome
+/usr/lib/kw/net background
+
+action=
+trap 'action=poweroff' USR1
+trap 'action=reboot' USR2
+: > /run/kw-init
+export HOME=/root
+cd /root
+declare -A role started
+console() { setsid -c /usr/bin/kwbox tty login <>/dev/hvc0 >&0 2>&0 & role[$!]=console; started[$!]=$SECONDS; }
+kwtty() { { /usr/lib/kw/net wait 2>/dev/null; exec /usr/bin/kwbox tty serve; } </dev/null & role[$!]=kwtty; started[$!]=$SECONDS; }
+console
+kwtty
+while [ -z "$action" ]; do
+	pid=
+	wait -n -p pid || true
+	[ -n "$pid" ] && [ -n "${role[$pid]-}" ] || continue
+	r=${role[$pid]}
+	[ $((SECONDS - started[$pid])) -ge 1 ] || sleep 1
+	unset "role[$pid]" "started[$pid]"
+	[ -n "$action" ] || $r
+done
+
+trap '' USR1 USR2
+exec 3>&2 2>/dev/null
+kill -TERM -1
+sleep 0.2
+kill -KILL -1
+wait
+/usr/lib/kw/shutdown 2>&3
+exec /run/kw-lower/bin/busybox "$action" -f 2>&3

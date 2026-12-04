@@ -13,10 +13,11 @@
   --mono: "DM Mono", ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; --mono-bold: 500;      /* app.js gives both to the terminal */
 }
 :root, [data-distro="debian"] { --band: #7B0A32; --accent: #D70A53; --on-accent: #FFFFFF; --term: #211A23; }
-/* the distro picker's distros, unused until it comes */
+/* each distro's colours while it runs; --dot: its mark in the picker, on any distro's band */
+[data-d="debian"] { --dot: #D70A53; } [data-d="ubuntu"] { --dot: #E95420; } [data-d="fedora"] { --dot: #51A2DA; } [data-d="arch"] { --dot: #1793D1; } [data-d="alpine"] { --dot: #6FB5DA; }
 [data-distro="ubuntu"] { --band: #300A24; --accent: #E95420; --on-accent: #2A0B00; --term: #300A24; }
 [data-distro="fedora"] { --band: #1D3C6E; --accent: #3C6EB4; --on-accent: #FFFFFF; --term: #101B2E; }
-[data-distro="arch"]   { --band: #0E2C40; --accent: #1793D1; --on-accent: #04121C; --term: #0B1118; }
+[data-distro="arch"]   { --band: #0E2C40; --accent: #158DC9; --on-accent: #04121C; --term: #0B1118; }      /* Arch's #1793D1, darker: its focus ring on --soft was 2.98:1 */
 [data-distro="alpine"] { --band: #0D3F5C; --accent: #0D597F; --on-accent: #FFFFFF; --term: #0A2433; }
 :root {
   --wash: color-mix(in oklab, var(--accent) 6%, #F5F6F8); --soft: color-mix(in oklab, var(--accent) 13%, #FFFFFF);

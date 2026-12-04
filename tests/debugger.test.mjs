@@ -1,4 +1,4 @@
-// The debugger's Linux side on the real images: node --test tests/debugger.test.mjs (needs out/*.erofs: npm run get-image)
+// The debugger's Linux side on the real images: node --test tests/debugger.test.mjs (boots every out/*.erofs: npm run images makes them)
 // Debug never changes what a script does: every fixture is run with bash and under debug, and must print the same,
 // end with the same status and leave the same files. The fixtures marked EXPECTED TO DIFFER say why in their text.
 import { test, describe, before, after } from "node:test";

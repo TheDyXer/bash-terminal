@@ -1,2 +1,5 @@
 * text=auto eol=lf
+# Files that run in a Linux (the image's own files, shell scripts, the patch mkfs.erofs applies) are text even if git would guess otherwise
+image/rootfs/** text eol=lf
+image/mkfs/** text eol=lf
 *.sh text eol=lf

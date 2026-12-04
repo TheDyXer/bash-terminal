@@ -162,11 +162,8 @@ mkdir -p -- "$1" && mv -- "$2" "$3"`, [PROJECT, parent(to), from, to]));
     ok(path);
     const pty = this.#pty;
     if (!pty) throw new Error("the terminal is not open");
-    // /proc/PID/stat: "pid (comm) state ppid pgrp session tty tpgid ...". The shell has the terminal when its
-    // process group is the terminal's foreground group.
-    const [stat, cwd] = (await this.#sh('cat "/proc/$0/stat"; readlink "/proc/$0/cwd"', [String(pty.pid)])).split("\n");
-    const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    if (f[2] !== f[5]) return { busy: true };
+    const { busy, cwd } = await this.#where();
+    if (busy) return { busy: true };
     // Ctrl+E Ctrl+U: clear what may be typed at the prompt already; okPath leaves nothing the shell would read as code
     await pty.write("\x05\x15" + (cwd === PROJECT ? "" : "cd ~/project && ") + how + " " + path + "\n");
     return { busy: false };
@@ -174,4 +171,15 @@ mkdir -p -- "$1" && mv -- "$2" "$3"`, [PROJECT, parent(to), from, to]));
 
   /** As run, typing `debug PATH`: the page's debugger stops before each command. -> { busy } */
   async debug(path) { return this.run(path, "debug"); }
+
+  /** -> true when a program has the terminal (the shell is not at its prompt); false with no terminal open */
+  async busy() { return !!this.#pty && (await this.#where()).busy; }
+
+  // /proc/PID/stat: "pid (comm) state ppid pgrp session tty tpgid ...". The shell has the terminal when its
+  // process group is the terminal's foreground group.
+  async #where() {
+    const [stat, cwd] = (await this.#sh('cat "/proc/$0/stat"; readlink "/proc/$0/cwd"', [String(this.#pty.pid)])).split("\n");
+    const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return { busy: f[2] !== f[5], cwd };
+  }
 }
