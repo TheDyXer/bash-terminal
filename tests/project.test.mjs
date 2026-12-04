@@ -115,6 +115,27 @@ test("intoFromV1: a file named from-v1, or a folder where the copy would go, is 
   assert.deepEqual(intoFromV1([{ path: "script.sh", text: "echo old\n" }], new Map([["from-v1/script.sh/a.sh", "echo a\n"]])).put.map((f) => f.path), ["from-v1/script.sh.2"]);
 });
 
+test("intoFromV1: the 1 MB of a file are bytes, not characters", () => {
+  const e = "é".repeat(MAX_FILE / 2 + 1);      // over the limit in bytes, under it in characters
+  assert.deepEqual(intoFromV1([{ path: "e.txt", text: e }], new Map([["script.sh", "echo\n"]])), { put: [], stays: true });
+});
+
+test("intoFromV1: a name that would be too long with its number stays in bash.v1", () => {
+  const name = "n".repeat(63);      // NAME.2 would have 65 characters
+  assert.deepEqual(intoFromV1([{ path: name, text: "echo old\n" }], new Map([["from-v1/" + name, "echo other\n"]])), { put: [], stays: true });
+});
+
+test("intoFromV1: two old files of one name with other texts get NAME and NAME.2", () => {
+  const two = [{ path: "a.sh", text: "echo one\n" }, { path: "a.sh", text: "echo two\n" }];
+  assert.deepEqual(intoFromV1(two, new Map([["script.sh", "echo\n"]])), { put: [{ path: "from-v1/a.sh", text: "echo one\n" }, { path: "from-v1/a.sh.2", text: "echo two\n" }], stays: false });
+});
+
+test("intoFromV1: with .2 to .8 taken, the text goes to .9", () => {
+  const files = new Map([["from-v1/a.sh", "echo 1\n"]]);
+  for (let i = 2; i <= 8; i++) files.set(`from-v1/a.sh.${i}`, `echo ${i}\n`);
+  assert.deepEqual(intoFromV1([{ path: "a.sh", text: "echo old\n" }], files), { put: [{ path: "from-v1/a.sh.9", text: "echo old\n" }], stays: false });
+});
+
 import { openStore } from "../src/store.js";
 test("openStore: without a usable IndexedDB the project lives in memory, and says so", async () => {
   for (const idb of [undefined, { open() { throw new Error("denied"); } }]) {
