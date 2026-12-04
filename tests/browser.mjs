@@ -156,21 +156,48 @@ const SCENARIOS = {
       await click(page, "run"); await shows(page, "What is your name?");
     } finally { await page.close(); s.close(); }
   },
-  // a phone: one screen, nothing wider than it, the terminal usable
+  // a phone, in both looks: one screen, nothing wider than it, the files a drawer, keys for a finger, Run works
   async phone() {
-    const s = await site(), page = await openPage("about:blank", { width: 390, height: 780 });
+    const s = await site(), page = await openPage("about:blank", { width: 390, height: 844 });
+    const closed = `(document.getElementById("files").getBoundingClientRect().right <= 0 || getComputedStyle(document.getElementById("files")).visibility === "hidden")`;
+    const open = `(document.getElementById("files").getBoundingClientRect().left >= 0 && getComputedStyle(document.getElementById("files")).visibility === "visible")`;
+    const height = (sel) => page.run(`document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect().height`);
     try {
-      await page.size(390, 780, true);
+      await page.size(390, 844, true);
       await page.send("Page.navigate", { url: s.url });
       await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
-      const m = await page.run(`[document.documentElement.classList.contains("phone"), document.documentElement.scrollWidth, innerWidth, document.documentElement.scrollHeight, innerHeight, T.term.cols, T.term.rows, document.getElementById("run").offsetHeight]`);
-      assert(m[0], "the page does not know it is on a phone");
-      assert(m[1] <= m[2] && m[3] <= m[4], `the page is larger than the screen: ${m}`);
-      assert(m[5] >= 36 && m[6] >= 8, `the terminal is too small to use: ${m[5]} x ${m[6]}`);
-      assert(m[7] >= 40, "the Run key is too small for a finger");
-      assert((await page.run(statusLines)) === 2, "a long status line does not take two lines on a phone");
-      await click(page, "run"); await shows(page, "What is your name?");
-      await page.shot(shots + "phone.png");
+      for (const look of ["b", "a"]) {
+        if (look === "a") { await page.run(`setLook("a")`); await page.wait(`getComputedStyle(document.body).backgroundColor === "rgb(11, 34, 40)"`); }
+        const m = await page.run(`[document.documentElement.classList.contains("phone"), document.documentElement.scrollWidth, innerWidth, document.documentElement.scrollHeight, innerHeight, T.term.cols, T.term.rows]`);
+        assert(m[0], "the page does not know it is on a phone");
+        assert(m[1] <= m[2] && m[3] <= m[4], `${look}: the page is larger than the screen: ${m}`);
+        assert(m[5] >= 36 && m[6] >= 8, `${look}: the terminal is too small to use: ${m[5]} x ${m[6]}`);
+        assert((await page.run(statusLines)) === 2, `${look}: a long status line does not take two lines on a phone`);
+        assert(await page.run(`getComputedStyle(document.querySelector(".mark")).display === "none"`), `${look}: the wordmark is shown on a phone`);
+        // the band: the distro and the keys on one row, the status under them
+        assert(await page.run(`Math.abs(document.getElementById("distros").getBoundingClientRect().top - document.getElementById("run").getBoundingClientRect().top) < 12`), `${look}: the band takes more than two rows`);
+        for (const id of ["run", "stop", "files-btn", "help-btn", "settings-btn"]) assert((await height("#" + id)) >= 42, `${look}: ${id} is too small to touch`);
+        for (const sel of ["#tabs .tx", "#engine", "#add"]) assert((await height(sel)) >= 24, `${look}: ${sel} is too small to touch`);
+        // the files: a drawer over the editor, closed at the start, opened by Files, closed by a file or by Escape
+        assert(await page.run(closed), `${look}: the drawer is open at the start`);
+        assert(await page.run(`document.getElementById("files-btn").getAttribute("aria-expanded") === "false"`), `${look}: Files does not say the drawer is closed`);
+        await click(page, "files-btn");
+        await page.wait(open, 5000).catch(() => { throw new Error(`${look}: Files did not open the drawer`); });
+        assert(await page.run(`document.getElementById("files-btn").getAttribute("aria-expanded") === "true" && document.activeElement.closest("#files") !== null`), `${look}: the open drawer does not have the keyboard`);
+        assert(await page.run(`document.getElementById("files").getBoundingClientRect().width >= 240`), `${look}: the drawer is too narrow for names`);
+        await page.shot(shots + `phone-files-${look}.png`);
+        await page.run(`document.querySelector('#files [data-path="script.sh"]').click()`);
+        await page.wait(closed, 5000).catch(() => { throw new Error(`${look}: choosing a file did not close the drawer`); });
+        await click(page, "files-btn");
+        await page.wait(open, 5000);
+        for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await page.wait(closed, 5000).catch(() => { throw new Error(`${look}: Escape did not close the drawer`); });
+        assert((await page.run("document.activeElement.id")) === "files-btn", `${look}: after Escape the keyboard is not on Files`);
+        await click(page, "run"); await shows(page, "bash script.sh");
+        await page.wait("T.screen().includes('What is your name?')"); await type(page, "x\r"); await page.wait("T.screen().endsWith('⇒')", 10000);
+        await page.run("T.term.clear()");
+        await page.shot(shots + `phone-${look}.png`);
+      }
       clean(page);
     } finally { await page.close(); s.close(); }
   },
@@ -607,6 +634,7 @@ const SCENARIOS = {
       const ax = (await page.send("Accessibility.getPartialAXTree", { nodeId: run, fetchRelatives: false })).result.nodes[0];
       assert(ax.name.value === "Run" && (await page.run(`document.getElementById("run").getAttribute("aria-keyshortcuts")`)) === "F9", "Run's accessible name is " + JSON.stringify(ax.name.value));
       assert((await page.run(statusLines)) === 2, "a long status line does not take two lines");
+      assert((await page.run(`document.querySelector("#tabs .tx").getBoundingClientRect().height`)) >= 24, "a tab's × is under 24 px (Lighthouse: target-size)");
       const ratio = await termRatio(page);
       assert(ratio >= 4.5, "a folder's colour in the terminal is under 4.5:1: " + ratio.toFixed(2));
       // another distro's colours reach the terminal, and back
@@ -663,6 +691,15 @@ const SCENARIOS = {
         .catch(async () => { throw new Error("Tiles' faces are not loaded: " + await loaded()); });
       await page.wait(`T.term.options.fontFamily.includes("Spline Sans Mono") && ${cellOk}`, 10000).catch(() => { throw new Error("the terminal's font or the editor's cell did not follow the look"); });
       assert((await page.run(`T.term.options.theme.background`)).toLowerCase() === "#10323a", "the terminal does not have the Tiles' background");
+      assert((await page.run(`document.querySelector('meta[name="theme-color"]').content`)).toLowerCase() === "#133740", "the browser's bar does not have the Tiles' colour");
+      // Latin Extended in A as in B: fetched only when such a letter shows, the text's font and the bar's
+      const ext = (f) => page.run(`performance.getEntriesByType("resource").some((r) => /${f}-latin-ext-400/.test(r.name))`);
+      assert(!(await ext("spline-sans-mono")) && !(await ext("martian-mono")), "a Latin Extended file of A was fetched with no such letter on the page");
+      await setCode(page, "echo 'árvíztűrő tükörfúrógép'\n");
+      await page.wait(`performance.getEntriesByType("resource").some((r) => /spline-sans-mono-latin-ext-400/.test(r.name))`, 10000).catch(() => { throw new Error("ő did not bring Spline Sans Mono's Latin Extended file"); });
+      await page.run(`document.getElementById("state").textContent = "tűrő.txt is not kept"`);
+      await page.wait(`performance.getEntriesByType("resource").some((r) => /martian-mono-latin-ext-400/.test(r.name))`, 10000).catch(() => { throw new Error("ő in the bar did not bring Martian Mono's Latin Extended file"); });
+      assert(await page.run(`performance.getEntriesByType("resource").every((r) => new URL(r.name).origin === location.origin)`), "something was fetched from another site");
       const box = (id) => page.run(`JSON.stringify(document.getElementById(${JSON.stringify(id)}).getBoundingClientRect())`).then(JSON.parse);
       // the editor's box, not the textarea: that is as wide as the longest line, and scrolls in the box
       const [f, e, t] = [await box("files"), await box("ed"), await box("term")];
@@ -685,6 +722,7 @@ const SCENARIOS = {
       await page.run(`document.querySelector('#settings input[value="b"]').click()`);
       assert((await page.run(`getComputedStyle(document.body).backgroundColor`)) !== "rgb(11, 34, 40)" && (await page.run(`getComputedStyle(document.querySelector("header")).backgroundColor`)) === "rgb(123, 10, 50)", "B's colours did not come back");
       assert((await page.run(`T.term.options.theme.background`)).toLowerCase() === "#211a23", "the terminal did not get B's background back");
+      assert((await page.run(`document.querySelector('meta[name="theme-color"]').content`)).toLowerCase() === "#7b0a32", "the browser's bar did not get B's colour back");
       await page.wait(`T.term.options.fontFamily.includes("DM Mono") && ${cellOk}`, 10000).catch(() => { throw new Error("the terminal's font or the editor's cell did not come back to B's"); });
       assert((await page.run("T.screen()")).includes("got-zz"), "the terminal's text is gone after the switch back");
       await page.run(`document.querySelector('#settings input[value="a"]').click()`);

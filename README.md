@@ -22,8 +22,14 @@ node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 
 | File | What |
 | --- | --- |
-| `src/shell.js` | What the page asks of the Linux: write the files into `~/project`, `bash -n`, the terminal's shell, Run |
-| `src/app.js` | The page: editor, file tabs, Run and Stop, the terminal |
+| `src/shell.js` | What the page asks of the Linux: list, read and write `~/project`, `bash -n`, the terminal's shell, Run |
+| `src/project.js` | The rules of the folder, pure functions: which files are kept, what changed since the last look |
+| `src/store.js` | The browser's copy of `~/project` (IndexedDB; in memory when the browser keeps nothing) |
+| `src/tree.js` | The file tree: `~/project` as the last look saw it, by mouse and by keyboard |
+| `src/app.js` | The page: the look at `~/project` every two seconds, editor, file tabs, Run and Stop, the terminal, the files drawer on phones |
+| `src/look.js` | The look (B, or A "Tiles" from Settings) and whether the screen is a phone's, before the page is drawn |
+| `src/theme.css`, `src/style.css` | The colours and fonts of both looks; the arrangement of both looks and of phones |
+| `src/fonts.css`, `src/fonts-a.css`, `src/fonts/` | The site's own fonts and their licences; A's are fetched only when A is chosen |
 | `src/vm.js` | Boots the kernel in a worker, with the relay as its network |
 | `src/examples.js` | The Examples list; `tests/shell.test.mjs` runs each one |
 | `src/sw.js` | Keeps the downloads (the image in 256 KiB chunks), so a second visit works offline |
@@ -47,6 +53,7 @@ Linux has no internet.
 
 ## Not built (on purpose, so far)
 
-A debugger (step, breakpoints, variables: bash's DEBUG trap), an image of our own with nano, man pages and shellcheck
-preinstalled (today: `sudo apt install`), a disk that survives a reload, tabs for files made in the terminal,
-autocomplete, a formatter (shfmt), colours for here-documents, separate code per browser tab.
+A debugger (step, breakpoints, variables: bash's DEBUG trap), other distros than Debian, an image of our own with
+nano, man pages and shellcheck preinstalled (today: `sudo apt install`), a disk that survives a reload (only the text
+files of `~/project` do), autocomplete, a formatter (shfmt), colours for here-documents, a project per browser tab
+(a second tab's changes are not kept).

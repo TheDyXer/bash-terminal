@@ -9,6 +9,7 @@
   phone.addEventListener("change", mark);
   const apply = (name) => {
     html.dataset.look = name === "a" ? "a" : "b";
+    document.querySelector('meta[name="theme-color"]').content = getComputedStyle(html).getPropertyValue("--band").trim();      // the browser's bar: the look's band (theme.css is in)
     // A's fonts are fetched only once A is chosen; back on B the sheet stays (a face is only fetched when it is used)
     if (name === "a" && !document.getElementById("fonts-a")) document.head.append(Object.assign(document.createElement("link"), { id: "fonts-a", rel: "stylesheet", href: FONTS_A }));
   };

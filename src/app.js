@@ -297,6 +297,7 @@ function renderTabs() {
 function openPath(p) {
   if (grey.get(p)) return say(notKept(p, grey.get(p)));
   if (typeof files.get(p) !== "string") return;
+  if ($("files").classList.contains("open")) drawer(false);      // a phone: the file was chosen in the drawer
   if (!st.open.includes(p)) st.open.push(p);
   unfold(p);
   if (p !== st.cur) { st.cur = p; loadEditor(); check(); }
@@ -681,6 +682,19 @@ $("split").addEventListener("keydown", (e) => {
   const d = e.key === "ArrowUp" ? 24 : e.key === "ArrowDown" ? -24 : 0;
   if (d) { e.preventDefault(); setBottom(document.querySelector(".bottom").offsetHeight + d); saveState(); }
 });
+
+// ---------- phones: the files are a drawer over the editor (style.css). Files opens it; a file chosen, Escape or a
+// touch outside it closes it. Open, the keyboard is in it; closed from inside, the keyboard is back on Files ----------
+function drawer(open) {
+  const had = $("files").contains(document.activeElement);
+  $("files").classList.toggle("open", open);
+  $("files-btn").setAttribute("aria-expanded", open);
+  if (open) ($("files").querySelector('[role="treeitem"][tabindex="0"]') || $("new-file")).focus();
+  else if (had && $("files-btn").offsetParent) $("files-btn").focus();      // no Files button (not a phone any more): the keyboard stays
+}
+$("files-btn").addEventListener("click", () => drawer(!$("files").classList.contains("open")));
+$("files").addEventListener("keydown", (e) => { if (e.key === "Escape" && $("files").classList.contains("open")) drawer(false); });
+document.addEventListener("pointerdown", (e) => { if ($("files").classList.contains("open") && !e.target.closest("#files, #files-btn, dialog")) drawer(false); });
 
 // ---------- help, messages ----------
 $("help-btn").addEventListener("click", () => $("help").showModal());
