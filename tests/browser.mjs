@@ -40,7 +40,7 @@ const state = (page) => page.run(`document.getElementById("state").textContent`)
 const setCode = (page, text) => page.run(`(() => { const ta = document.getElementById("src"); ta.value = ${JSON.stringify(text)}; ta.dispatchEvent(new Event("input")); })()`);
 const example = async (page, id) => { await page.run(`(() => { const s = document.getElementById("examples"); s.value = ${JSON.stringify(id)}; s.dispatchEvent(new Event("change")); })()`); await page.wait(`document.getElementById("ask").open`); await click(page, "ask-yes"); };
 // real key presses, as a keyboard sends them to the element that has the focus
-const KEYS = { ArrowDown: 40, Enter: 13, Escape: 27, Tab: 9 };
+const KEYS = { ArrowDown: 40, ArrowUp: 38, Enter: 13, Escape: 27, Tab: 9 };
 const press = async (page, ...keys) => { for (const k of keys) for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: KEYS[k] }); };
 const pickD = (page, id) => page.run(`document.querySelector('#distros [data-d="${id}"]').click()`);
 const runs = (page, id, ms = 60000) => page.wait(`T.distro === "${id}" && T.ready && T.screen().endsWith('⇒') && !document.querySelector("#distros button:disabled")`, ms);
@@ -56,11 +56,15 @@ async function rewrite(page, file, ...pairs) {
   page.ws.addEventListener("message", async (m) => {
     const d = JSON.parse(m.data);
     if (d.method !== "Fetch.requestPaused" || !d.params.request.url.endsWith("/" + file)) return;
-    let js = Buffer.from((await page.send("Fetch.getResponseBody", { requestId: d.params.requestId })).result.body, "base64").toString();
-    for (const [from, to] of pairs) if (js.includes(from)) js = js.replace(from, to); else missing.push(`${file}: ${from}`);
-    served++;
-    const headers = (d.params.responseHeaders || []).filter((h) => !/^content-length$/i.test(h.name));
-    await page.send("Fetch.fulfillRequest", { requestId: d.params.requestId, responseCode: 200, responseHeaders: headers, body: Buffer.from(js).toString("base64") });
+    try {
+      let js = Buffer.from((await page.send("Fetch.getResponseBody", { requestId: d.params.requestId })).result.body, "base64").toString();
+      for (const [from, to] of pairs) if (js.includes(from)) js = js.replace(from, to); else missing.push(`${file}: ${from}`);
+      served++;
+      const headers = (d.params.responseHeaders || []).filter((h) => !/^content-length$/i.test(h.name));
+      await page.send("Fetch.fulfillRequest", { requestId: d.params.requestId, responseCode: 200, responseHeaders: headers, body: Buffer.from(js).toString("base64") });
+    } catch (e) {      // the page closed meanwhile: nothing to serve. Anything else fails the scenario's clean()
+      if (page.ws.readyState === WebSocket.OPEN) page.logs.push(`EXCEPTION: serving the changed ${file}: ${e.message}`);
+    }
   });
   await page.send("Fetch.enable", { patterns: [{ urlPattern: "*/" + file, requestStage: "Response" }] });
 }
@@ -120,6 +124,25 @@ const ratioOf = (sel) => `(() => {
   for (let e = el; e && !bg; e = e.parentElement) { const c = rgb(getComputedStyle(e).backgroundColor); if (c[3] > 0) bg = c; }
   const a = lum(rgb(getComputedStyle(el).color)), b = lum(bg);
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); })()`;
+// the package manager's label on a button that is not pressed, on each distro's band: each layer under it (the band,
+// the buttons' row) and the label (its colour at its opacity) drawn as the browser draws them -> "id ratio, ..."
+const labelRatios = `(() => {
+  const px = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const lum = (c) => c.slice(0, 3).map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const html = document.documentElement, was = html.dataset.distro, out = [];
+  for (const id of ${JSON.stringify(DISTROS.map((d) => d.id))}) {
+    html.dataset.distro = id;
+    const small = document.querySelector('#distros button[aria-pressed="false"] small'), layers = [];
+    for (let e = small.parentElement; e; e = e.parentElement) { layers.unshift(getComputedStyle(e).backgroundColor); if (e.tagName === "HEADER") break; }
+    px.globalAlpha = 1; px.clearRect(0, 0, 1, 1);
+    for (const c of layers) { px.fillStyle = c; px.fillRect(0, 0, 1, 1); }
+    const bg = [...px.getImageData(0, 0, 1, 1).data];
+    px.globalAlpha = +getComputedStyle(small).opacity; px.fillStyle = getComputedStyle(small).color; px.fillRect(0, 0, 1, 1);
+    const a = lum([...px.getImageData(0, 0, 1, 1).data]), b = lum(bg);
+    out.push(id + " " + ((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toFixed(2) + (small.offsetParent ? "" : " (not shown)"));
+  }
+  html.dataset.distro = was;
+  return out.join(", "); })()`;
 // a click in the middle of the element lands on it (the tests' click() is el.click(), which a covered button passes)
 const onTop = (page, id) => page.run(`(() => { const el = document.getElementById(${JSON.stringify(id)}), r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })()`);
 // no Latin Extended file has been fetched (a letter of both ranges, like œ, must come from the Latin file)
@@ -897,6 +920,11 @@ const SCENARIOS = {
       assert(await page.run(`document.getElementById("theme-btn") === null`), "the light/dark button is still there");
       assert((await page.run(`T.term.options.theme.background`)).toLowerCase() === "#211a23", "the terminal does not have Debian's background");
       await page.shot(shots + "look-b.png");
+      await page.size(1440, 900);      // the window's 1440 px leave the page less; the label shows from 1440 px
+      await page.wait(`document.documentElement.clientWidth === 1440`);
+      const labels = await page.run(labelRatios);
+      assert(labels.split(", ").every((l) => +l.split(" ")[1] >= 4.5 && !l.includes("not shown")), "the package manager's label on a button that is not pressed is under 4.5:1 (or not shown at 1440 px): " + labels);
+      await page.send("Emulation.clearDeviceMetricsOverride");
       // in forced colours (a contrast theme of the system) the chosen distro is marked by more than its weight
       await page.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
       await page.wait(`matchMedia("(forced-colors: active)").matches`, 5000);
@@ -953,6 +981,7 @@ const SCENARIOS = {
       await page.run(`setLook("a")`);
       assert((await page.run("T.look")) === "a", "with storage that throws the look does not switch");
       clean(page);
+      return "labels " + labels;
     } finally { await page.close(); s.close(); }
   },
   // Settings switches to Tiles at once, the choice survives a reload, and A's fonts were not fetched before
@@ -1206,9 +1235,12 @@ const SCENARIOS = {
           assert(shown === (w >= 1200 ? "5/false" : "0/true"), `${look} at ${w} px: the picker shows ${shown} (buttons/menu)`);
         }
       }
-      // the menu, with the keyboard: it starts Alpine, the buttons show it too, and the keyboard is back on the menu
+      // the menu, with the keyboard: a value with no press of a pointer before it waits for Enter; Enter starts Alpine,
+      // the buttons show it too, and the keyboard is back on the menu
       await page.size(1024, 900); await page.wait("innerWidth === 1024");
       await page.run(`(() => { const m = document.getElementById("distro"); m.focus(); m.value = "alpine"; m.dispatchEvent(new Event("change")); })()`);
+      assert((await state(page)) === "Press Enter to start Alpine, or Escape to stay on Debian", "a change with no press of a pointer did not wait for Enter: " + await state(page));
+      await press(page, "Enter");
       await page.wait("T.distro === 'alpine' && T.ready && T.screen().endsWith('⇒')", 120000);
       assert((await page.run(`document.querySelector('#distros [aria-pressed="true"]').dataset.d + " " + document.getElementById("distro").value + " " + document.activeElement.id`)) === "alpine alpine distro", "the buttons and the menu do not both show Alpine, or the keyboard left the menu");
       clean(page);
@@ -1273,8 +1305,54 @@ const SCENARIOS = {
       await press(page, "Escape");
       await nothingStarted("ArrowDown then Escape");
       assert((await menu()) === "fedora distro", "after Escape the keyboard left the menu: " + await menu());
+      // back on the distro that runs: nothing to wait for
+      await press(page, "ArrowDown", "ArrowUp");
+      assert(!(await state(page)).startsWith("Press Enter"), "back on Fedora, which runs, the status line says: " + await state(page));
       await press(page, "ArrowDown", "Tab");
       await nothingStarted("ArrowDown then Tab");
+      // a note the status line had before the wait is there again after it
+      await type(page, "rm script.sh\r");
+      const gone = await page.wait(`(t => t.includes("deleted in the terminal") && t)(document.getElementById("state").textContent)`, 10000);
+      await page.run(`document.getElementById("distro").focus()`);
+      await press(page, "ArrowDown", "Escape");
+      assert((await state(page)) === gone, `after ArrowDown and Escape the status line does not say "${gone}" again: ` + await state(page));
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // the menu's open list (F4, Alt+ArrowDown, a press of the mouse) with real keys and a real mouse. The browser takes
+  // what is highlighted there also on Escape, with no key the page sees: after the keyboard it waits for Enter on the
+  // closed menu; after a press of the mouse (as after a touch) it switches at once
+  async menulist() {
+    const s = await site(), page = await ready(s.url, { width: 1024, height: 768 });
+    try {
+      await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await page.run(`window.started = []; new MutationObserver(() => started.push(document.documentElement.dataset.distro)).observe(document.documentElement, { attributeFilter: ["data-distro"] })`);
+      const key = async (k, code, modifiers = 0) => { for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code, modifiers }); await sleep(150); };
+      const waits = async (after) => {
+        await page.wait(`T.looks >= ${(await page.run("T.looks")) + 1}`, 8000);      // a switch that was started would be under way by now
+        assert((await page.run("started.length")) === 0 && (await page.run("T.distro")) === "debian", `${after} started a distro: ${await page.run("started.join()")}`);
+        assert((await state(page)) === "Press Enter to start Ubuntu, or Escape to stay on Debian", `${after}: the status line says: ` + await state(page));
+      };
+      const menu = () => page.run(`document.getElementById("distro").value`);
+      // (a) F4 opens the list, Escape closes it: nothing starts, the wait line; Escape again puts Debian back
+      await page.run(`document.getElementById("distro").focus()`);
+      await key("F4", 115); await key("ArrowDown", 40); await key("Escape", 27);
+      await waits("F4, ArrowDown, Escape");
+      await key("Escape", 27);
+      assert((await menu()) === "debian" && !(await state(page)).startsWith("Press Enter"), `Escape on the closed menu did not put Debian back: ${await menu()}, "${await state(page)}"`);
+      // (b) Alt+ArrowDown opens it, Enter closes it: the wait line; Enter on the closed menu starts Ubuntu
+      await key("ArrowDown", 40, 1); await key("ArrowDown", 40); await key("Enter", 13);
+      await waits("Alt+ArrowDown, ArrowDown, Enter");
+      await key("Enter", 13);
+      await runs(page, "ubuntu", 120000);
+      // (c) a press of the mouse opens it: ArrowDown, Enter there starts Ubuntu at once
+      await pickD(page, "debian"); await runs(page, "debian");
+      await page.run("started.length = 0");
+      const r = JSON.parse(await page.run(`JSON.stringify(document.getElementById("distro").getBoundingClientRect())`));
+      for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: r.left + r.width / 2, y: r.top + r.height / 2, button: "left", clickCount: 1 });
+      await sleep(150); await key("ArrowDown", 40); await key("Enter", 13);
+      await page.wait(`started.includes("ubuntu")`, 3000).catch(async () => { throw new Error(`a press of the mouse, ArrowDown, Enter did not start Ubuntu at once: "${await state(page)}"`); });
+      await runs(page, "ubuntu");
       clean(page);
     } finally { await page.close(); s.close(); }
   },
@@ -1298,6 +1376,8 @@ const SCENARIOS = {
       // (b) Ubuntu answers the question but not the last look (its looks every 2 s hang too, so the queue waits behind one)
       await page.run("globalThis.noList = new Set(shells)");
       await pickD(page, "fedora");
+      // the status line says Fedora is starting while the page still waits for Ubuntu's look
+      await page.wait(`document.getElementById("state").textContent.startsWith("Starting Fedora")`, 2000).catch(async () => { throw new Error("while the last look waits the status line does not say Fedora is starting: " + await state(page)); });
       await notDead("fedora", "Ubuntu's looks do not answer");
       await runs(page, "fedora", 60000);
       await type(page, "[ -s script.sh ] && echo files-$((2 + 5))\r"); await shows(page, "files-7");
@@ -1369,6 +1449,16 @@ const SCENARIOS = {
     const s = await site(), page = await ready(s.url);
     try {
       assert(await page.run("!!navigator.serviceWorker.controller"), "no service worker in control");
+      // a link or a request to a made-up image of the distro that runs leaves what is kept as it was (any site can link one)
+      const kept = `caches.open("bash-image-v1").then(async (c) => (await c.keys()).map((r) => new URL(r.url).pathname + new URL(r.url).search).sort().join())`;
+      await page.wait(`${kept}.then(async (a) => { await new Promise((ok) => setTimeout(ok, 500)); return a.includes("/img/debian-") && a === await ${kept}; })`, 30000);
+      const before = await page.run(kept), MADE_UP = "/img/debian-000000000000.bin";
+      const tab = await page.tab(s.url + MADE_UP.slice(1));
+      await sleep(1000); await tab.close();
+      assert((await page.run(kept)) === before, `a link to ${MADE_UP} changed what is kept: ${await page.run(kept)}`);
+      const statuses = await page.run(`Promise.all([fetch("${MADE_UP}"), fetch("${MADE_UP}", { headers: { Range: "bytes=0-262143" } })].map((p) => p.then((r) => r.status))).then((s) => s.join())`);
+      await sleep(500);
+      assert(statuses === "404,404" && (await page.run(kept)) === before, `a fetch of ${MADE_UP} (${statuses}) changed what is kept: ${await page.run(kept)}`);
       const OLD = "/img/alpine-000000000000.bin";
       assert((await page.run(`fetch("${OLD}").then((r) => r.status)`)) === 404, "an image that is not there was answered");
       await sleep(500);      // a put would be a moment after the answer

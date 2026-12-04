@@ -10,6 +10,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const COMMAND_MS = 30000;
 const CHROME = ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
   "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => existsSync(p));
+const LATE = `no answer from the browser in ${COMMAND_MS / 1000} s`;
+/** A request to the browser's own list of tabs, with the same limit as a command; it fails named by its step. */
+async function json(url, step, init) {
+  try { return await (await fetch(url, { ...init, signal: AbortSignal.timeout(COMMAND_MS) })).json(); }
+  catch (e) { throw Object.assign(new Error(`${step}: ${e.name === "TimeoutError" ? LATE : e.message}`), { late: e.name === "TimeoutError" }); }
+}
 
 /** Opens `url` in a fresh headless Chrome. Returns { run(js), wait(js, ms), shot(file), size(w, h, mobile), logs, tab(url), close() };
  *  tab(url) is one more tab of the same Chrome, with a close() of its own. */
@@ -26,15 +32,15 @@ export async function openPage(url, { width = 1366, height = 768 } = {}) {
       // the file is "PORT\n/devtools/browser/ID": read only once both lines are written
       const [p, path] = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n");
       if (!port && /^\/devtools\//.test(path || "")) port = +p;
-      if (port) target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page");
-    } catch { /* not up yet */ }
+      if (port) target = (await json(`http://127.0.0.1:${port}/json`, "the browser's list of tabs (/json)")).find((t) => t.type === "page");
+    } catch (e) { if (e.late) { proc.kill(); throw e; } /* not up yet */ }
   }
   if (!target) { proc.kill(); throw new Error("Chrome did not start"); }
   const page = await connect(target, url);
   return {
     ...page,
     async tab(url) {
-      const t = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" })).json();
+      const t = await json(`http://127.0.0.1:${port}/json/new?about:blank`, "a new tab (/json/new)", { method: "PUT" });
       return { ...await connect(t, url), close: () => fetch(`http://127.0.0.1:${port}/json/close/${t.id}`) };
     },
     async close() { page.ws.close(); proc.kill(); await sleep(300); rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); },
@@ -43,7 +49,11 @@ export async function openPage(url, { width = 1366, height = 768 } = {}) {
 
 async function connect(target, url) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((ok, bad) => { ws.onopen = ok; ws.onerror = bad; });
+  await new Promise((ok, bad) => {
+    const timer = setTimeout(() => { ws.close(); bad(new Error(`the connection to the browser: ${LATE}`)); }, COMMAND_MS);
+    ws.onopen = () => { clearTimeout(timer); ok(); };
+    ws.onerror = () => { clearTimeout(timer); bad(new Error("the connection to the browser could not be opened")); };
+  });
   let id = 0;
   const pending = new Map(), logs = [];
   ws.onmessage = (m) => {

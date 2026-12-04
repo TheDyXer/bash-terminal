@@ -38,7 +38,7 @@ test("idOf: os-release's ID, archarm is arch, anything else null", () => {
 // a typo would otherwise test nothing and pass
 if (process.env.DISTRO && !DISTROS.some((d) => d.id === process.env.DISTRO)) throw new Error(`DISTRO=${process.env.DISTRO} is not in src/distros.js (it has: ${DISTROS.map((d) => d.id).join(", ")})`);
 for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.env.DISTRO)) {
-  test(`${d.id}: go/no-go`, { timeout: 600000 }, async () => {
+  test(`${d.id}: go/no-go`, { timeout: 600000 }, async (t) => {
     const file = fileURLToPath(new URL(`../out/${d.id}.erofs`, import.meta.url)), json = fileURLToPath(new URL(`../out/${d.id}.json`, import.meta.url));
     assert.ok(existsSync(file), `out/${d.id}.erofs is missing: npm run images ${d.id}`);
     // the pass of an earlier run goes first: a run that fails or is cut off leaves none (build.mjs refuses the image)
@@ -156,9 +156,9 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
 
       // an image that already has the program would pass without installing anything
       assert.equal(await sh(`command -v ${d.probe} || true`), "", `${d.id}: the image already has ${d.probe}, so \`${d.install}\` proves nothing`);
-      const t = Date.now();
+      const began = Date.now();
       // in braces: an install line of two commands (Ubuntu's `apt update && apt install`) goes to the log as a whole
-      const code = await sh(`{ ${d.install}; } >/tmp/install.log 2>&1; echo $?`), installMs = Date.now() - t;
+      const code = await sh(`{ ${d.install}; } >/tmp/install.log 2>&1; echo $?`), installMs = Date.now() - began;
       assert.equal(code, "0\n", `${d.id}: \`${d.install}\` failed (exit ${code.trim()}) after ${installMs} ms; the end of its output:\n${await sh("tail -5 /tmp/install.log")}\nrelay: ${refused()}`);
       assert.ok(installMs < 240000, `${d.id}: \`${d.install}\` took ${installMs} ms, more than 240 s`);
       const probe = await sh(`command -v ${d.probe}`);
@@ -170,9 +170,11 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
       readSync(fd, head, 0, 128, 0);
       assert.equal(record?.image, readHeader(head)?.id, `${d.id}: out/${d.id}.json is not the record of out/${d.id}.erofs`);
       // through the file opened at the start, so the hash is of the bytes the test served even if the file was replaced meanwhile
-      const all = Buffer.alloc(size);
-      readSync(fd, all, 0, size, 0);
+      const all = Buffer.alloc(size), got = readSync(fd, all, 0, size, 0);
+      assert.equal(got, size, `${d.id}: reading out/${d.id}.erofs for its hash gave ${got} of its ${size} bytes (a short read): no pass is written`);
       const sha256 = createHash("sha256").update(all).digest("hex");
+      // node:test cancels a test on its time limit but lets its body run on: a cancelled run writes no pass
+      assert.ok(!t.signal.aborted, `${d.id}: the test was cancelled on its time limit (600 s): no pass is written`);
       writeFileSync(json, JSON.stringify({ ...record, ready, sha256 }, null, 2) + "\n");
       // the README's table comes from these lines
       console.log(`${d.id}: image ${mib(size)} MiB, boot fetch ${mib(boot)} MiB, ${promptMs} ms to the prompt, ${afterKiB} KiB after the prompt in ${afterRequests} requests, ${readyMs} ms to ready, install ${installMs} ms`);

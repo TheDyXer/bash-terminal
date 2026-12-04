@@ -22,7 +22,7 @@ kbd { margin-left: 6px; font: 500 11px var(--mono); }
 .distros button:disabled { cursor: default; }
 .distros i { width: 10px; height: 10px; border-radius: 50%; background: var(--dot); }      /* each distro's own (theme.css) */
 .distros [aria-busy="true"] i { animation: pulse .6s ease-in-out infinite alternate; }      /* starting */
-.distros small { font: 400 11.5px var(--mono); opacity: .7; }
+.distros small { font: 400 11.5px var(--mono); }      /* no opacity: on the row it would fall under 4.5:1 */
 /* the distro picker: the five buttons where they fit beside the status, else one menu that shows the running distro */
 .distros select { display: none; padding: 5px 12px; border: 0; border-radius: 999px; background: #FFFFFF; color: var(--ink); font-weight: 600; }
 .distros select:disabled { cursor: progress; }

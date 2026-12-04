@@ -15,10 +15,11 @@ export const DEFAULT = "debian";
 export const ABOUT = 'echo "${BASH_VERSION%%(*}"; grep -m1 ^MemTotal: /proc/meminfo; cat /etc/os-release';
 
 /** the remembered choice -> { id, gone }. gone: null, or what was remembered when it is not offered
- *  ("it" when that is not /^[a-z0-9]{1,20}$/, so no stranger's text reaches the page) */
+ *  ("it" when that is not /^[a-z]{1,20}$/, so no stranger's text reaches the page). look.js has the same pattern
+ *  (it runs before any module and imports nothing): change both */
 export function pick(saved) {
   if (!saved || DISTROS.some((d) => d.id === saved)) return { id: saved || DEFAULT, gone: null };
-  return { id: DEFAULT, gone: /^[a-z0-9]{1,20}$/.test(saved) ? saved : "it" };
+  return { id: DEFAULT, gone: /^[a-z]{1,20}$/.test(saved) ? saved : "it" };
 }
 
 const field = (osRelease, key) => new RegExp(`^${key}=["']?([^"'\\n]*)`, "m").exec(String(osRelease))?.[1] || "";

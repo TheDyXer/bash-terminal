@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { DISTROS, DEFAULT, idOf, pick, chipText, memoryNote, startText } from "../src/distros.js";
 // /etc/os-release of each image as built (cat in the booted image), whole but Fedora's (its URL and support lines left out)
 const OS = {
@@ -36,6 +38,25 @@ test("pick: the remembered distro, or Debian and what was remembered", () => {
   assert.deepEqual(pick("Debian"), { id: "debian", gone: "it" });
   assert.deepEqual(pick(" debian"), { id: "debian", gone: "it" });
   assert.deepEqual(pick(""), { id: "debian", gone: null });
+});
+
+// look.js (a plain script, run before everything else) has its own copy of what an id looks like: run it here
+const LOOK = readFileSync(new URL("../src/look.js", import.meta.url), "utf8");
+function lookTakes(saved) {
+  const html = { dataset: {}, classList: { toggle() {} } };
+  const media = { matches: false, addEventListener() {} };
+  runInNewContext(LOOK, {
+    document: { documentElement: html, currentScript: { src: "http://x/b/1/look.js" }, querySelector: () => null, getElementById: () => null, head: { append() {} } },
+    matchMedia: () => media, getComputedStyle: () => ({ getPropertyValue: () => "" }), MutationObserver: class { observe() {} }, URL, window: {},
+    localStorage: { getItem: (k) => (k === "bash.distro" ? saved : null), removeItem() {}, setItem() {} },
+  });
+  return html.dataset.distro === saved;
+}
+test("look.js and pick() take the same remembered texts as an id", () => {
+  for (const saved of ["debian", "alpine", "gentoo", "deb2", "x1", "Debian", " debian", "<img src=x>", "a".repeat(20), "a".repeat(21), "arch-arm"]) {
+    const p = pick(saved);
+    assert.equal(lookTakes(saved), p.id === saved || p.gone === saved, `look.js and pick() differ on ${JSON.stringify(saved)}`);
+  }
 });
 
 test("memoryNote: only Fedora, only under 320000 kB", () => {

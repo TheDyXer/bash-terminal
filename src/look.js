@@ -17,7 +17,8 @@
   };
   let saved = null, distro = null;
   try { saved = localStorage.getItem(KEY); distro = localStorage.getItem("bash.distro"); localStorage.removeItem("bash.theme"); } catch (e) { /* storage is switched off: look B */ }
-  // the remembered distro's colours from the first paint; an id theme.css does not know has Debian's. app.js sets the running Linux's once it is up
+  // the remembered distro's colours from the first paint; an id theme.css does not know has Debian's. app.js sets the running Linux's once it is up.
+  // The id's pattern is pick()'s in distros.js too: change both
   html.dataset.distro = distro && /^[a-z]{1,20}$/.test(distro) ? distro : "debian";
   apply(saved);
   new MutationObserver(tint).observe(html, { attributeFilter: ["data-distro"] });

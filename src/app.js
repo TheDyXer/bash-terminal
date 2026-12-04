@@ -720,24 +720,28 @@ function showPicker() {
   menu.value = chosen; menu.disabled = !!starting; menu.setAttribute("aria-busy", !!starting);
 }
 $("distros").addEventListener("click", (e) => { const b = e.target.closest("button[data-d]"); if (b) switchTo(b.dataset.d); });
-// The menu by keyboard: a key that moves its value (an arrow, Home, End, Page Up or Down, a letter) fires change at
-// once. That value waits for Enter, and the status line says so; Escape or leaving the menu brings back the chosen
-// one. A pick with the mouse, by touch or in the open list has no such key before it, and switches at once.
+// The menu: a change switches at once only when a press of a pointer on the menu came last (a mouse, or a touch,
+// where a phone's own picker has no Enter). Every other change waits for Enter, and the status line says so: the
+// closed menu's keys fire change at once, and the open list takes its highlighted option also on Escape or Tab,
+// with no key the page can see. So a keyboard pick confirmed in the open list needs one more Enter on the menu.
+// Escape or leaving the menu brings back the chosen one.
 const WAITS = "Press Enter to start";
-let keyed = false;      // the last key on the menu moved its value
-const unwait = () => { keyed = false; if (note.startsWith(WAITS)) say(""); };
-$("distro").addEventListener("pointerdown", () => { keyed = false; });
+let pressed = false;      // a pointer pressed the menu, and no key came since (a blur keeps it: a phone's picker takes the focus)
+let covered = null;       // [text, kind] of the note the wait line covers: back when the wait ends
+const unwait = () => { if (note.startsWith(WAITS)) say(...(covered || [""])); covered = null; };
+for (const type of ["pointerdown", "mousedown", "touchstart"]) $("distro").addEventListener(type, () => { pressed = true; }, { passive: true });
 $("distro").addEventListener("keydown", (e) => {
-  const menu = e.target;
-  if (e.key === "Enter") { const id = menu.value; unwait(); if (id !== chosen) { e.preventDefault(); switchTo(id); } }
+  pressed = false;
+  if (e.key === "Enter") { const id = e.target.value; unwait(); if (id !== chosen) { e.preventDefault(); switchTo(id); } }
   else if (e.key === "Escape") { unwait(); showPicker(); }
-  else if (e.altKey || e.key === "F4" || e.key === " ") keyed = false;      // they open the list: a pick there is confirmed there
-  else if (/^(Arrow|Page|Home$|End$)/.test(e.key) || (e.key.length === 1 && !e.ctrlKey && !e.metaKey)) keyed = true;
 });
 $("distro").addEventListener("change", (e) => {
-  if (!keyed) return switchTo(e.target.value);
-  const to = DISTROS.find((d) => d.id === e.target.value), now = DISTROS.find((d) => d.id === chosen);
-  say(`${WAITS} ${to.name}, or Escape to stay on ${now.name}`);
+  const atOnce = pressed;
+  pressed = false;
+  if (atOnce) return switchTo(e.target.value);
+  if (e.target.value === chosen) return unwait();      // back on the one that runs: nothing to wait for
+  if (!note.startsWith(WAITS)) covered = [note, noteKind];
+  say(`${WAITS} ${DISTROS.find((d) => d.id === e.target.value).name}, or Escape to stay on ${DISTROS.find((d) => d.id === chosen).name}`);
 });
 $("distro").addEventListener("blur", (e) => { if (e.target.value !== chosen && !starting) { unwait(); showPicker(); } });
 
@@ -759,13 +763,14 @@ async function switchTo(id) {
     choose(id);
     document.documentElement.dataset.distro = id;      // the colours change before the download
     showPicker();
+    say(startLine(distro));      // before the waits for the old Linux below, which can take seconds
     // the store has every typed text now, not after the 250 ms; the terminal's own changes come in with one more look
     clearTimeout(flushTimer);
     await Promise.all([...dirty].filter((p) => typeof files.get(p) === "string").map((p) => keep(p, files.get(p))));
     // the look and the chain get LIMIT ms each: a Linux that does not answer is stopped without them (typed text is
     // in the editor and the store already)
     let stuck = shell && linked && (await late(serial(look))) === LATE;
-    say(startLine(distro));
+    say(startLine(distro));      // again if that look had a note of its own (the same text changes nothing)
     // nothing of the page reaches the old Linux from here on; what the chain still does there ends before it stops
     linked = false; shell = pty = null;
     if (!stuck) stuck = (await late(serial(() => {}))) === LATE;

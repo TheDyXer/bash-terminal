@@ -25,14 +25,22 @@ const have = new Map();
 async function stored(path) {
   if (!have.has(path)) {
     const cache = await caches.open(CHUNKS), set = new Set();
-    for (const req of await cache.keys()) {
-      const u = new URL(req.url);
-      // chunks or the whole of an older image of the same distro are of no use to anyone; the other distros' stay
-      if (u.pathname !== path) { if (kind(u.pathname) === kind(path)) await cache.delete(req); } else if (u.searchParams.has("chunk")) set.add(+u.searchParams.get("chunk"));
-    }
+    for (const req of await cache.keys()) { const u = new URL(req.url); if (u.pathname === path && u.searchParams.has("chunk")) set.add(+u.searchParams.get("chunk")); }
     have.set(path, set);
   }
   return have.get(path);
+}
+// Chunks or the whole of an older image of the same distro are of no use to anyone; the other distros' stay. Only
+// once the network has really answered for this path (200 or 206): a made-up address must not empty what is kept.
+const tidied = new Set();
+async function tidy(path) {
+  if (tidied.has(path)) return;
+  tidied.add(path);
+  const cache = await caches.open(CHUNKS);
+  for (const req of await cache.keys()) {
+    const p = new URL(req.url).pathname;
+    if (p !== path && kind(p) === kind(path)) { have.delete(p); await cache.delete(req); }
+  }
 }
 
 async function image(request, url) {
@@ -68,11 +76,10 @@ async function image(request, url) {
 // An image of 16 MiB or less is fetched whole, without a Range: kept whole, under its path. Only a complete 200 is
 // stored (a body cut short makes cache.put fail).
 async function whole(request, path) {
-  await stored(path);      // an older image of the same distro goes, as for chunks
   const cache = await caches.open(CHUNKS), hit = await cache.match(path);
   if (hit) return hit;
   const response = await fetch(request);
-  if (response.status === 200) cache.put(path, response.clone()).catch(() => {});
+  if (response.status === 200) { await tidy(path).catch(() => {}); cache.put(path, response.clone()).catch(() => {}); }      // an older image of the same distro goes, as for chunks
   return response;
 }
 
@@ -81,6 +88,7 @@ async function fromNetwork(request, path, start, end, set, cache) {
   const response = await fetch(request);
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") || "");
   if (response.status !== 206 || !range || +range[1] !== start || !response.body) return response;
+  await tidy(path).catch(() => {});
   const total = +range[3], type = response.headers.get("Content-Type") || "application/octet-stream";
   const [toPage, toStore] = response.body.tee();
   (async () => {
@@ -138,7 +146,9 @@ async function fresh(request) {
 self.addEventListener("fetch", (event) => {
   const request = event.request, url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
-  const handler = IMAGE.test(url.pathname) ? image(request, url) : FIXED.test(url.pathname) ? fixed(request)
+  const img = IMAGE.test(url.pathname);
+  if (img && request.mode === "navigate") return;      // a link to an image (any site can make one): the network answers it
+  const handler = img ? image(request, url) : FIXED.test(url.pathname) ? fixed(request)
     : request.mode === "navigate" || /^\/(icon\.svg|licenses\.html|version\.json)?$/.test(url.pathname) ? fresh(request) : null;
   if (handler) event.respondWith(handler.catch(() => fetch(request)));
 });
