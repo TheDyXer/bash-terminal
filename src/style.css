@@ -258,6 +258,7 @@ body[data-dbg="ended"] :is(#dbg-into, #dbg-next, #dbg-out, #dbg-cont) { display:
 .phone .go { flex: 1 1 0; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
 .phone #app:has(> #dbg:not([hidden])) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto 15px var(--bottom, 22%); }
 .phone #dbg { grid-column: 1; max-height: 26dvh; }      /* the files drawer holds column 1 too: placed by hand */
+@media (max-width: 480px) { .phone #dbg { max-height: 22dvh; } }      /* at 360x640 the code keeps 100 px (see the band below) */
 .phone .steps { flex: 1 1 100%; margin: 0; padding: 4px 0; }
 .phone .steps :is(.text, .key) { flex: 1 1 auto; justify-content: center; min-height: 42px; }
 .phone .steps kbd { display: none; }
@@ -290,6 +291,13 @@ html.phone, .phone body { overflow: hidden; overscroll-behavior: none; }
 .phone .go { gap: 6px; margin-left: auto; }
 .phone .btn { min-height: 42px; padding: 0 10px; }
 .phone .state { order: 5; flex: 1 1 100%; min-height: calc(2.8em + 10px); }
+/* a narrow phone with the debugger open: the band keeps the keys stepping needs and the status in one line (its title
+   has the whole text), so the code and every step key fit at 360x640. Settings, Help and the distro menu come back
+   when the debugger is closed (a switch would ask to end the session first anyway) */
+@media (max-width: 480px) {
+  body:is([data-dbg="on"], [data-dbg="ended"]) :is(.distros, #settings-btn, #help-btn) { display: none; }
+  body:is([data-dbg="on"], [data-dbg="ended"]) .state { min-height: 0; white-space: nowrap; text-overflow: ellipsis; }
+}
 .phone .notice { margin: 6px 6px 0; padding: 4px 6px 4px 12px; font-size: 12.5px; }
 /* the editor over the terminal, the bar between them; the files are a drawer over both (Files opens it, app.js) */
 .phone #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(60px, 1fr) 15px var(--bottom, 46%); gap: 0; padding: 6px; }

@@ -29,8 +29,8 @@
   <p class="state" id="state" role="status" aria-live="polite" data-kind="wait">Linux is starting…</p>
   <span class="dbg-bar" id="dbg-bar" hidden></span>
   <div class="go">
-    <button class="btn run" id="run" aria-keyshortcuts="F9" title="Save the files into the Linux and run the open script in the terminal">Run<kbd aria-hidden="true">F9</kbd></button>
-    <button class="btn ghost" id="debug" aria-keyshortcuts="F8" title="Save the files into the Linux and debug the open script: it stops before each command">Debug<kbd aria-hidden="true">F8</kbd></button>
+    <button class="btn run" id="run" aria-keyshortcuts="F9" title="Save the files into the Linux and run the open script in the terminal (F9)">Run<kbd aria-hidden="true">F9</kbd></button>
+    <button class="btn ghost" id="debug" aria-keyshortcuts="F8" title="Save the files into the Linux and debug the open script: it stops before each command (F8)">Debug<kbd aria-hidden="true">F8</kbd></button>
     <button class="btn ghost" id="stop" title="End the program in the terminal (the same as Ctrl+C there)">Stop</button>
     <button class="btn ghost" id="settings-btn">Settings</button>
     <button class="btn ghost" id="help-btn">Help</button>
@@ -100,7 +100,7 @@
   <p>The list on the left (on a phone: the Files button) is the folder <code>~/project</code> of the Linux: a file you make in the terminal shows up there within two seconds, and a click opens it. New file and New folder make one in the chosen folder; on a chosen row F2 renames and Delete deletes (or the ✎ and × on the row), the arrow keys move and open and close folders. What you type is written into the folder as you type.</p>
   <p>Kept in this browser: the text files of <code>~/project</code>, up to 1 MB each and 5 MB in all. Not kept, so gone when the page is reloaded: larger files, files that are not text, names the page does not handle (listed in grey italics; use them in the terminal), everything outside <code>~/project</code>, and programs you install. With the site open in two tabs, only the first tab keeps the project; what you change in another tab is not kept (that tab says so). Save file downloads the open tab.</p>
   <h3 id="help-debug">Debug</h3>
-  <p>The debugger runs your script one step at a time, so you can watch what it does. Press <b>Debug</b> (F8; on a phone, tap Debug and then the keys on the screen under the editor's tabs). Your files are saved and the script starts in the terminal, as with Run, but it stops before its first command. The line that runs next is marked in the editor. The panel shows the command that runs next, the script's variables, its arguments, the exit code of the command before, and where the script is. While the script runs under the debugger, the editor is read-only. On a phone on its side, or in a narrow, low window, the panel is beside the editor and the terminal is hidden until you close the debugger: turn the phone upright (or make the window taller) to see the terminal and to type into it.</p>
+  <p>The debugger runs your script one step at a time, so you can watch what it does. Press <b>Debug</b> (F8; on a phone, tap Debug and then the keys on the screen under the editor's tabs). Your files are saved and the script starts in the terminal, as with Run, but it stops before its first command. The line that runs next is marked in the editor. The panel shows the command that runs next, the script's variables, its arguments, the exit code of the command before, and where the script is. While the script runs under the debugger, the editor is read-only, and choosing another distro asks first and then ends the debug session. On a phone on its side, or in a narrow, low window, the panel is beside the editor and the terminal is hidden until you close the debugger: turn the phone upright (or make the window taller) to see the terminal and to type into it.</p>
   <ul>
     <li><b>Next line</b> (F7) runs to the next line. A function the line calls, or a file it reads with <code>source</code>, runs as one step.</li>
     <li><b>Step into</b> runs the next command, and stops inside the function or the sourced file.</li>
@@ -109,7 +109,7 @@
     <li><b>Stop debugging</b> (or Stop) ends the script.</li>
   </ul>
   <p><b>Breakpoints.</b> A breakpoint is a line where Continue stops. Click a line number (on a phone, tap it) to set one (a red dot), and click it again to take it away. With the keyboard: put the cursor on the line in the editor and press F5. On a line with no command (empty, a comment, <code>done</code>), the breakpoint goes to the next line that has one. Breakpoints are kept with your files. They go when their file is deleted, and lines a file no longer has lose theirs when it is saved.</p>
-  <p><b>Speed.</b> Continue without any breakpoint lets the script go: it runs at full speed to its end, and a breakpoint you set after that does nothing in this run. With breakpoints, a long loop runs about 12 to 15 times slower than with Run, and Next line or Step out over such a loop about 16 to 19 times slower.</p>
+  <p><b>Speed.</b> Continue without any breakpoint lets the script go: it runs at full speed to its end, and a breakpoint you set after that does nothing in this run. With breakpoints, a long loop runs about 11 to 18 times slower than with Run, and Next line or Step out over such a loop about 13 to 19 times slower.</p>
   <p><b>Looking back.</b> Back and Forward show the stops already taken: the line and the variables as they were then. Up to 1,000 stops are kept. They undo nothing: the script stays where it is. A variable in bold changed since the stop before (at the first stop, nothing has). Show all variables adds bash's own. When the variables are more than 1 MB together, the panel says that some could not be read.</p>
   <p><b>After the end</b> the stops stay to look back at, until you press Close debugger, Run or Debug (F8 starts a new Debug). In the terminal, <code>debug NAME ARGUMENTS</code> works too, like <code>bash NAME ARGUMENTS</code>. A script outside <code>~/project</code> (or one whose name the page does not handle) shows its stops and variables, but not its text. If the debugger has not started after 10 seconds, the status line says so: press Debug again. F5 works only while the editor has the keyboard; F7, F8 and F9 do nothing while Help or a question is open.</p>
   <p><b>Limits.</b> A script can notice a few things while it is being stepped, and the debugger cannot do everything:</p>
@@ -140,7 +140,7 @@
   <h3>Different from a real computer</h3>
   <p>The processor is emulated, so a long loop runs about ten times slower than on a PC. Everything you install or change outside <code>~/project</code> is in memory and is gone on reload. <code>ping</code>, <code>ssh</code> and other ports than the web's do not get out.</p>
   <h3>Visits</h3>
-  <p>The site counts visits and clicks on Run with a self-hosted <a href="https://umami.is" rel="noopener">Umami</a>: no cookies, nothing about what you write.</p>
+  <p>The site counts visits and clicks on Run and on Debug with a self-hosted <a href="https://umami.is" rel="noopener">Umami</a>: no cookies, nothing about what you write.</p>
   <p class="fine">Its sister site for C: <a href="https://cc.colombus.fun/" rel="noopener">cc.colombus.fun</a>. <a href="/licenses.html">Licenses and source code</a> of the software this page runs.</p>
   <form method="dialog"><button class="key">Close</button></form>
 </dialog>

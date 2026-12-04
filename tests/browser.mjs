@@ -1878,10 +1878,16 @@ const SCENARIOS = {
     } finally { await page.close(); s.close(); }
   },
   // the band on a phone: the distro menu, Debug, Run, Stop, Settings and Help, each at least 42 px high and on the screen,
-  // at 390 and 360 px, in both looks, idle and in a session. The pictures are for the owner's look at the band's rows
+  // at 390 and 360 px, in both looks, idle and in a session. The pictures show the band's rows.
+  // In a session on a window up to 480 px wide only Debug, Run, Stop and the status stay in the band (Settings, Help and
+  // the distro menu come back when the debugger is closed): the editor keeps 100 px, and every step key is on the screen
   async debugbands() {
     const s = await site(), page = await openPage("about:blank", { width: 390, height: 844 });
-    const fits = (what) => page.run(`JSON.stringify(["distro", "debug", "run", "stop", "settings-btn", "help-btn"].map((id) => { const el = document.getElementById(id), r = el.getBoundingClientRect();
+    const room = (what) => page.run(`JSON.stringify([(() => { const r = document.getElementById("ed").getBoundingClientRect(); return r.height >= 100 && r.bottom <= innerHeight + 0.5 ? "" : "the editor " + Math.round(r.top) + "-" + Math.round(r.bottom) + " x" + Math.round(r.height); })(),
+      ...["dbg-next", "dbg-into", "dbg-out", "dbg-cont", "debug"].map((id) => { const el = document.getElementById(id), r = el.getBoundingClientRect();
+        return r.height >= 42 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 0.5 && r.bottom <= innerHeight + 0.5 && el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) ? "" : id + " " + [r.left, r.top, r.right, r.bottom].map(Math.round).join(","); }),
+      ...["distro", "settings-btn", "help-btn"].filter((id) => document.getElementById(id).offsetParent).map((id) => id + " still in the band")].filter(Boolean))`).then(JSON.parse).then((bad) => assert(!bad.length, `${what}: ${bad.join(", ")}`));
+    const fits = (what, ids = ["distro", "debug", "run", "stop", "settings-btn", "help-btn"]) => page.run(`JSON.stringify(${JSON.stringify(ids)}.map((id) => { const el = document.getElementById(id), r = el.getBoundingClientRect();
       return r.height >= 42 && r.left >= 0 && r.right <= innerWidth + 0.5 && el.offsetParent ? "" : id + " " + Math.round(r.left) + "-" + Math.round(r.right) + " x" + Math.round(r.height); }).filter(Boolean)
       .concat(document.documentElement.scrollWidth > innerWidth ? ["page " + document.documentElement.scrollWidth] : []))`).then(JSON.parse).then((bad) => assert(!bad.length, `${what}: ${bad.join(", ")}`));
     try {
@@ -1899,10 +1905,13 @@ const SCENARIOS = {
           await tap(page, "debug");
           await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 2`, 30000);
           await page.run(painted);
-          await fits(`${w}x${h} ${look}, in a session`);
           await page.shot(shots + `band-${w}x${h}-${look}-session.png`);
+          await fits(`${w}x${h} ${look}, in a session`, ["debug", "run", "stop"]);
+          await room(`${w}x${h} ${look}, in a session`);
           await tap(page, "debug"); await dbgWait(page, `T.dbg().state === "ended"`, 15000);
           await tap(page, "debug"); await dbgWait(page, `T.dbg().state === "off"`, 5000);
+          await page.run(painted);
+          await fits(`${w}x${h} ${look}, the debugger closed`);
         }
         await page.run(`setLook("b")`);
       }

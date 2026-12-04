@@ -345,7 +345,7 @@ function renderTabs() {
     `<button class="tx" data-close="${i}" aria-label="Close ${esc(p)}" title="Close this tab (the file stays)">×</button></div>`).join("");
   if (had) ($("tabs").querySelector(".tab.on") || $("add")).focus();
   const name = target();
-  $("run").title = name ? `Save the files into the Linux and type "bash ${name}" into the terminal` : "No script to run: a script's name ends in .sh";
+  $("run").title = name ? `Save the files into the Linux and type "bash ${name}" into the terminal (F9)` : "No script to run: a script's name ends in .sh";
 }
 function openPath(p) {
   if (grey.get(p)) return say(notKept(p, grey.get(p)));

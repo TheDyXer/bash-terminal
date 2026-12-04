@@ -13,7 +13,7 @@ const ESC = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", f: "\f", v: "\v", e
 const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });      // a value may start with a BOM: keep it
 const BAD = new Error("not bash's dump");
 
-/** The text of `declare -p` (bash 5.2 and 5.3 print the same, facts.out and facts53.out).
+/** The text of `declare -p` (bash 5.2.37 of Debian 13 and bash 5.3.9 print it the same).
  *  -> { vars: Map<name, { flags, value }>, cut }
  *  flags: as printed ("--", "-i", "-a", "-A", "-ai", "-x" …). value: string | null (declared, no value) |
  *  [[key, string], …] when flags has a or A, in the printed order.

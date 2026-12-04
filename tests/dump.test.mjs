@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseDeclare, shown, callStack, display, DUMP_MAX, HIDDEN } from "../src/dump.js";
 
-// bash 5.2.37 (Debian 13) and bash 5.3.9 print exactly this (the debugger spike's facts.out and facts53.out)
+// bash 5.2.37 (Debian 13) and bash 5.3.9 print exactly this
 const FORMATS = String.raw`declare -- s="plain"
 declare -- q="with \"quotes\" and \\ and \$dollar and \`tick\`"
 declare -- nl=$'two\nlines'
@@ -67,7 +67,7 @@ declare -- __dbg_m="s"
   for (const n of ["RANDOM", "BASH_COMMAND", "COLUMNS", "PIPESTATUS"]) assert.ok(HIDDEN.has(n), n);
 });
 
-test("callStack: functions, sourced files, the top (probe6.out)", () => {
+test("callStack: functions, sourced files, the top, from the dump of FUNCNAME, BASH_SOURCE and BASH_LINENO", () => {
   const d = (fn, src, ln) => parseDeclare(`declare -a FUNCNAME=(${fn})\ndeclare -a BASH_SOURCE=(${src})\ndeclare -a BASH_LINENO=(${ln})\n`).vars;
   const H = '[0]="/usr/local/lib/bash-debug/hook.sh"';
   const deep = d('[0]="__dbg" [1]="g" [2]="source" [3]="f" [4]="main"', `${H} [1]="lib4.sh" [2]="lib4.sh" [3]="stack.sh" [4]="stack.sh"`, '[0]="1" [1]="2" [2]="3" [3]="7" [4]="0"');

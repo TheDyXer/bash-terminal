@@ -171,7 +171,7 @@ for (const image of images()) describe(image.name, () => {
     assert.equal(await sh(`stat -c %a ${CMD_PATH}; cat ${HOOK_PATH} ${CMD_PATH} | tr -cd '\\r' | wc -c`), "755\n0\n");
   });
 
-  test("step sequences (probe1.out), and the ones the design asks for: set -e, an EXIT trap, reading the keyboard", async () => {
+  test("step sequences as every image's bash makes them, and the ones the design asks for: set -e, an EXIT trap, reading the keyboard", async () => {
     const T = "t.sh world two";
     assert.equal(seq((await session(`debug ${T}`, () => "s")).stops),
       "t.sh:2 t.sh:7 t.sh:8 t.sh:9 t.sh:10 t.sh:11 t.sh:10 t.sh:11 t.sh:13 t.sh:3 t.sh:4 t.sh:5 lib.sh:1 lib.sh:2 t.sh:14 t.sh:14* t.sh:15* t.sh:14* t.sh:15* t.sh:14* t.sh:17 t.sh:17* t.sh:17* t.sh:18 t.sh:19 t.sh:20");
@@ -179,7 +179,7 @@ for (const image of images()) describe(image.name, () => {
       "t.sh:2 t.sh:7 t.sh:8 t.sh:9 t.sh:10 t.sh:11 t.sh:10 t.sh:11 t.sh:13 t.sh:14 t.sh:15* t.sh:14* t.sh:15* t.sh:14* t.sh:17 t.sh:18 t.sh:19 t.sh:20");
     assert.match(seq((await session(`debug ${T}`, (s) => (s.path === "lib.sh" ? "o" : "s"))).stops), / t\.sh:5 lib\.sh:1 t\.sh:14 /);
     assert.equal(seq((await session(`debug ${T}`, () => "c 11 15")).stops), "t.sh:2 t.sh:11 t.sh:11 t.sh:15* t.sh:15*");
-    // the hook knows breakpoint lines, not files: line 2 stops in lib.sh too (probe8.out); decide() of steps.js sends such a stop on
+    // the hook knows breakpoint lines, not files: line 2 stops in lib.sh too (every image's bash does); decide() of steps.js sends such a stop on
     assert.equal(seq((await session(`debug ${T}`, () => "c 2")).stops), "t.sh:2 lib.sh:2");
     assert.equal(seq((await session(`debug ${T}`, () => "x")).stops), "t.sh:2");
     // Step out stops at a breakpoint still inside the function it leaves (line 5 of greet), not only after it
@@ -421,7 +421,7 @@ for (const image of images()) describe(image.name, () => {
     const s2 = await top;
     assert.equal((await dbg.read(s2)).locals, null);
     dbg.resume(s2, "x"); await runTop;
-    // big.sh: 271 KB of dump (probe2.out), whole
+    // big.sh: 271 KB of dump, read whole
     const last = new Promise((ok) => { policy = (s) => (s.line === 5 ? (ok(s), null) : "s"); });
     const runBig = typed("debug big.sh");
     const s5 = await last, b = await dbg.read(s5);

@@ -190,14 +190,14 @@ program is in the foreground). `bash -n` marks the line bash cannot read.
 
 ## How Debug works
 
-Debug saves like Run and types `debug NAME` into the terminal. `debug` (written into the Linux by the page at boot)
-runs the script with bash and `BASH_ENV` pointing at a hook that sets a DEBUG trap. Before each command the trap
-decides whether to stop; at a stop it writes the variables into a file and one line into a named pipe, and waits. A
-process of the page reads those lines and writes the answer (step, next line, step out, continue with the
-breakpoints, or let go) into a pipe of the stopped process. Everything that comes from the script (names, values,
-commands, paths) reaches the page as text, and a file opens in the editor only through `okPath`. The real bash runs
-the script, so the output, the exit code and the files are the ones Run gives; `tests/debugger.test.mjs` compares
-them for every fixture. Help lists where a script can tell the difference.
+Debug saves like Run and types `debug NAME` into the terminal. `debug` (written into the Linux by the page each time a
+Linux starts: the first and after every switch of distro) runs the script with bash and `BASH_ENV` pointing at a hook
+that sets a DEBUG trap. Before each command the trap decides whether to stop; at a stop it writes the variables into a
+file and one line into a named pipe, and waits. A process of the page reads those lines and writes the answer (step,
+next line, step out, continue with the breakpoints, or let go) into a pipe of the stopped process. Everything that
+comes from the script (names, values, commands, paths) reaches the page as text, and a file opens in the editor only
+through `okPath`. The real bash runs the script, so the output, the exit code and the files are the ones Run gives;
+`tests/debugger.test.mjs` compares them for every fixture. Help lists where a script can tell the difference.
 
 ## The relay
 
@@ -210,7 +210,7 @@ Linux has no internet.
 
 ## Not built (on purpose, so far)
 
-Nano, man pages and shellcheck in the images (today:
-each distro's install line in Help), a disk that survives a reload (only the text files of `~/project` do), installed
-programs that survive a reload or a switch, more distros, autocomplete, a formatter (shfmt), colours for
-here-documents, a project per browser tab (a second tab's changes are not kept).
+Nano, man pages and shellcheck in the images (today: each distro's install line in Help), a disk that survives a
+reload (only the text files of `~/project` do), installed programs that survive a reload or a switch, more distros,
+autocomplete, a formatter (shfmt), colours for here-documents, a project per browser tab (a second tab's changes are
+not kept).
