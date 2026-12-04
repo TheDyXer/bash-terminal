@@ -88,7 +88,10 @@ async function stage(id, d, image, dir) {
     await sh(d.install);
     if (d.kw) {
       // tar, not cp: a distro's directory symlinks stay (Fedora 45: /usr/local/sbin -> bin)
-      await sh(`for s in /rootfs/common /rootfs/${id}; do [ -d $s ] || continue; tar -C $s -cf - --owner=0 --group=0 . | tar -C $R -xf - --keep-directory-symlink --no-overwrite-dir; done
+      // the checkout's modes say nothing (nodeFs on Windows gives every file 0777): no file of ours is writable by all,
+      // each is 0644, and the few below get their own mode
+      await sh(`for s in /rootfs/common /rootfs/${id}; do [ -d $s ] || continue; tar -C $s -cf - --owner=0 --group=0 --mode=go-w . | tar -C $R -xf - --keep-directory-symlink --no-overwrite-dir
+          (cd $s && find . -type f) | while read -r f; do chmod 644 "$R/$f"; done; done
         chmod 755 $R/usr/local/sbin/kw-init $R/usr/local/sbin/poweroff $R/usr/local/sbin/halt $R/usr/local/sbin/reboot
         chmod 440 $R/etc/sudoers.d/kw-user
         echo ${id} > $R/usr/lib/kw-distro; echo unkernel > $R/etc/hostname
