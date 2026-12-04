@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { History, HISTORY_MAX, HISTORY_BYTES, reply, decide, bpLine, toProject } from "../src/steps.js";
+import { History, HISTORY_MAX, HISTORY_BYTES, reply, decide, bpLine, toProject, inProject, bpsOf, followBps, pruneBps } from "../src/steps.js";
 
 const V = (o) => new Map(Object.entries(o).map(([k, v]) => [k, { flags: "--", value: v }]));
 
@@ -302,4 +302,46 @@ test("odd input gives each function's nothing value, never a throw", () => {
   assert.equal(h.push({ line: 1 }, null), 0);
   assert.equal(h.push(null, V({ a: "1" })), 0);
   assert.equal(h.length, 0);
+});
+
+// ---- breakpoints as kept in bash.v2: { path: [line] } ----
+
+test("bpsOf: whole lines above 0, once each and in order; anything else stored gives nothing", () => {
+  assert.deepEqual({ ...bpsOf({ "a.sh": [3, 1, 3, 0, -2, 1.5, "4"], "b.sh": "x", "c.sh": [] }) }, { "a.sh": [1, 3] });
+  for (const odd of [null, undefined, "x", 4, [["a.sh", [1]]]]) assert.deepEqual({ ...bpsOf(odd) }, {}, JSON.stringify(odd));
+});
+
+test("bpsOf: a file named like an Object property is a file like any other", () => {
+  const names = ["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"];
+  const list = bpsOf(JSON.parse('{"__proto__": [2, 1], "constructor": [5]}'));
+  assert.deepEqual(Object.keys(list).sort(), ["__proto__", "constructor"]);
+  assert.deepEqual(list.__proto__, [1, 2]);
+  for (const n of names.filter((n) => !Object.hasOwn(list, n))) assert.equal(list[n], undefined, n);
+  assert.equal(JSON.stringify(list), '{"__proto__":[1,2],"constructor":[5]}');
+});
+
+test("followBps: a file or a folder renamed takes its breakpoints along, deleted takes them away", () => {
+  const list = bpsOf({ "lib/in/a.sh": [2], "lib/b.sh": [1], "lib2.sh": [4], "t.sh": [3] });
+  followBps(list, "lib", "src");
+  assert.deepEqual({ ...list }, { "src/in/a.sh": [2], "src/b.sh": [1], "lib2.sh": [4], "t.sh": [3] });
+  followBps(list, "src", null);
+  assert.deepEqual({ ...list }, { "lib2.sh": [4], "t.sh": [3] });
+  followBps(list, "t.sh", "__proto__");
+  assert.ok(Object.hasOwn(list, "__proto__"));
+  assert.deepEqual({ ...list }, { "lib2.sh": [4], ["__proto__"]: [3] });
+});
+
+test("pruneBps: a file that is gone loses its breakpoints, a file its lines past its end", () => {
+  const list = bpsOf({ "a.sh": [1, 3, 5], "gone.sh": [1], "constructor": [2] }), text = { "a.sh": "1\n2\n3", "constructor": "x\ny" };
+  assert.equal(pruneBps(list, (p) => text[p]), true);
+  assert.deepEqual({ ...list }, { "a.sh": [1, 3], "constructor": [2] });
+  assert.equal(pruneBps(list, (p) => text[p]), false);
+});
+
+test("inProject: a name under ~/project, also one okPath refuses; toProject gives only the ones it takes", () => {
+  const P = "/home/user/project";
+  assert.equal(inProject("a‮b.sh", P), "a‮b.sh");
+  assert.equal(toProject("a‮b.sh", P), null);
+  assert.equal(inProject("./lib/a b.sh", P), "lib/a b.sh");
+  for (const out of ["../x.sh", "/tmp/x.sh", "lib/", ""]) assert.equal(inProject(out, P), null, out);
 });

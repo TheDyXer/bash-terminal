@@ -45,6 +45,7 @@ export function createInspect(root, on) {
   const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
   const say = (p, main, quiet) => { p.replaceChildren(document.createTextNode(main)); if (quiet) p.append(el("span", " · " + quiet, "say")); };
   const row = (name, value, cls) => { const tr = el("tr", undefined, cls); tr.append(name, el("td", value)); return tr; };
+  const head = (text) => Object.assign(el("th", text), { scope: "row" });      // a name heads its row: said with the value
 
   function render(v) {
     root.hidden = !v;
@@ -60,15 +61,15 @@ export function createInspect(root, on) {
     $("dbg-note").replaceChildren(...notes.map((t) => el("p", t)));
     const trs = [];
     for (const r of v.rows) {
-      const name = el("td", mask(r.name));
+      const name = head(mask(r.name));
       if (r.local) name.append(el("span", " local", "say"));
       if (r.changed) name.append(el("span", ", changed", "sr"));
       trs.push(row(name, cell(r.value, r.flags), r.changed ? "new" : ""));
       if (!Array.isArray(r.value)) continue;
-      for (const [k, x] of r.value.slice(0, ROWS_MAX)) trs.push(row(el("td", `[${mask(k)}]`), cell(x), "el"));
-      if (r.value.length > ROWS_MAX) trs.push(row(el("td", ""), `… ${r.value.length - ROWS_MAX} more`, "el"));
+      for (const [k, x] of r.value.slice(0, ROWS_MAX)) trs.push(row(head(`[${mask(k)}]`), cell(x), "el"));
+      if (r.value.length > ROWS_MAX) trs.push(row(head(""), `… ${r.value.length - ROWS_MAX} more`, "el"));
     }
-    if (!trs.length && s) trs.push(row(el("td", ""), "none of the script's own yet", "el"));
+    if (!trs.length && s) trs.push(row(head(""), "none of the script's own yet", "el"));
     body.replaceChildren(...trs);
     $("dbg-args").replaceChildren(...v.args.map((a, i) => el("span", `$${i + 1} ${cell(a)}`)));
     if (s && !v.args.length) $("dbg-args").textContent = "none";

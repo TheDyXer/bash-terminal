@@ -1,5 +1,5 @@
 // The built site in headless Chrome: node tests/browser.mjs [scenario ...]     (all of them without a name)
-//   BASH_URL=https://bash.colombus.fun/ node tests/browser.mjs      the same against the live site (no "norelay", "offline")
+//   BASH_URL=https://bash.colombus.fun/ node tests/browser.mjs      the same against the live site (no "norelay", "offline", "debugstart")
 // Build first (node build.mjs). Screenshots go to out/shots/. The "net" scenario needs the internet and says so when it is not there.
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,10 +16,12 @@ mkdirSync(shots, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const assert = (ok, text) => { if (!ok) throw new Error(text); };
 
-/** A server of the built site on a free port; relay: with the terminal's internet on /wisp/. */
-async function site(relay = true) {
+/** A server of the built site on a free port; relay: with the terminal's internet on /wisp/. hold(url): a promise
+ *  the answer to that request waits for (a slow or hung download), or null. */
+async function site(relay = true, hold = null) {
   if (LIVE) return { url: LIVE, close() {} };
   const server = await serve(0, { "/": root + "dist/site" });
+  if (hold) { const [answer] = server.listeners("request"); server.removeAllListeners("request"); server.on("request", async (req, res) => { await hold(req.url); answer(req, res); }); }
   const url = `http://127.0.0.1:${server.address().port}/`;
   if (relay) server.on("upgrade", createRelay({ origins: [url.slice(0, -1)], log: () => {} }).upgrade);
   return { url, close() { server.closeAllConnections(); server.close(); } };
@@ -56,6 +58,7 @@ const statusLines = `(() => { const s = document.getElementById("state"), was = 
   const b = s.closest("header").getBoundingClientRect(), r = s.getBoundingClientRect(); s.textContent = was; return r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5 ? n : -n; })()`;
 // the longest message without a file name (Run while a program runs), said as an error, is shown whole, not cut
 const BUSY = "The terminal is busy. End its program (Stop or Ctrl+C), then press Run again";
+const STARTING = "Starting the debugger…", NO_START = "The debugger did not start: press Debug to try again";
 const longestWhole = `(() => { const s = document.getElementById("state"), was = s.textContent, kind = s.dataset.kind;
   s.textContent = ${JSON.stringify(BUSY)}; s.dataset.kind = "err"; const ok = s.scrollHeight <= s.clientHeight + 1; s.textContent = was; s.dataset.kind = kind; return ok; })()`;
 // where its status has a row of its own, the row does not change height with the message: true, or the editor's two tops
@@ -76,6 +79,13 @@ const ratioOf = (sel) => `(() => {
   let el = document.querySelector(${JSON.stringify(sel)}), bg;
   for (let e = el; e && !bg; e = e.parentElement) { const c = rgb(getComputedStyle(e).backgroundColor); if (c[3] > 0) bg = c; }
   const a = lum(rgb(getComputedStyle(el).color)), b = lum(bg);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); })()`;
+// the contrast of the bar on the line that runs next (its inset shadow) against the editor's background
+const barRatio = `(() => {
+  const px = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const rgb = (c) => { px.clearRect(0, 0, 1, 1); px.fillStyle = c; px.fillRect(0, 0, 1, 1); return [...px.getImageData(0, 0, 1, 1).data]; };
+  const lum = (c) => c.slice(0, 3).map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const a = lum(rgb(getComputedStyle(document.querySelector("#lines .ln.pc")).boxShadow.match(/rgba?\\([^)]*\\)/)[0])), b = lum(rgb(getComputedStyle(document.getElementById("gut")).backgroundColor));
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); })()`;
 // a click in the middle of the element lands on it (the tests' click() is el.click(), which a covered button passes)
 const onTop = (page, id) => page.run(`(() => { const el = document.getElementById(${JSON.stringify(id)}), r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })()`);
@@ -1002,7 +1012,8 @@ const SCENARIOS = {
       await click(page, "run"); await shows(page, "bash script.sh");
     } finally { await page.close(); s.close(); }
   },
-  // Debug, steps, look-back, a breakpoint in a copy of the shell, Stop, in look B
+  // Debug, steps, look-back, a breakpoint in a copy of the shell, Stop, in look B; the first stop lists only the
+  // script's own variables
   async debug() {
     const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
     try {
@@ -1012,12 +1023,24 @@ const SCENARIOS = {
       await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 2`, 30000);
       assert(await page.run(`document.getElementById("src").readOnly`), "the editor can be typed in during the session");
       assert((await state(page)) === "Debugging script.sh. The editor is read-only until it ends", "the status line does not say the editor is read-only: " + await state(page));
+      // the first stop: only what the script set (nothing yet), none of bash's own; the same when looked back at
+      const first = await dbgView(page);
+      assert(!first.rows.some((r) => ["BASH", "BASHOPTS", "SHELLOPTS", "BASH_VERSINFO"].includes(r.name)), "the first stop lists bash's own variables: " + first.rows.map((r) => r.name));
       for (let i = 0; i < 3; i++) { const at = (await dbgView(page)).count; await click(page, "dbg-next"); await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().count === ${at + 1}`, 15000); }
       let d = await dbgView(page);      // 2 → 3 → 4 → 3
       const total = (v) => v.rows.find((r) => r.name === "total");
       assert(d.line === 3 && total(d)?.value === "1" && total(d).changed, "after three Next: " + JSON.stringify(d));
       assert(d.rows.map((r) => r.name).join() === "n,total", "the rows are not the script's own: " + d.rows.map((r) => r.name));
       assert(await page.run(`!document.getElementById("pc").hidden && document.querySelector("#lines .ln.pc") === document.querySelector("#lines .ln:nth-child(3)")`), "the line that runs next is not marked");
+      // the bar of that line: 3:1 against the editor (a mark that is not text)
+      const bar = await page.run(barRatio);
+      assert(bar >= 3, `the bar of the line that runs next is ${bar.toFixed(2)}:1 on the editor`);
+      assert(await page.run(`document.getElementById("dbg-steps").getAttribute("role") === "group" && document.querySelectorAll('#dbg-vars th[scope="row"]').length === 2`), "the step keys are not a group, or the variables have no header cells");
+      for (let i = 0; i < 3; i++) await click(page, "dbg-back");
+      const one = await dbgView(page);
+      assert(one.at === 0 && JSON.stringify(one.rows) === JSON.stringify(first.rows), "back at stop 1 the rows are not the first stop's: " + one.rows.map((r) => r.name));
+      for (let i = 0; i < 3; i++) await click(page, "dbg-fwd");
+      assert((await dbgView(page)).state === "stopped", "three Forward did not return to now");
       await click(page, "dbg-back");
       d = await dbgView(page);
       assert(d.state === "back" && d.line === 4 && total(d)?.value === "0", "Back did not show stop 3 as it was: " + JSON.stringify(d));
@@ -1036,7 +1059,7 @@ const SCENARIOS = {
       // the panel's text, the line that runs next and the step keys at 4.5:1 in every distro's colours
       for (const distro of ["debian", "ubuntu", "fedora", "arch", "alpine"]) {
         await page.run(`document.documentElement.dataset.distro = ${JSON.stringify(distro)}`);
-        for (const sel of ["#dbg-at", "#dbg-cmd", "#dbg-note p", ".inspect h3:nth-of-type(2)", "#dbg-vars tr.new td", "#dbg-vars td:first-child", "#dbg-status .say", ".inspect .all", "#lines .ln.pc", "#dbg-cont", "#dbg-next"]) {
+        for (const sel of ["#dbg-at", "#dbg-cmd", "#dbg-note p", ".inspect h3:nth-of-type(2)", "#dbg-vars tr.new th", "#dbg-vars tr.new td", "#dbg-vars th", "#dbg-status .say", ".inspect .all", "#lines .ln.pc", "#dbg-cont", "#dbg-next"]) {
           const r = await page.run(ratioOf(sel));
           assert(r >= 4.5, `${distro}: ${sel} is ${r.toFixed(2)}:1`);
         }
@@ -1079,7 +1102,7 @@ const SCENARIOS = {
     } finally { await page.close(); s.close(); }
   },
   // the editor cannot be typed in during a session, also in a tab a stop opened; F5 sets a breakpoint; F7 and F8 work
-  // from the terminal too
+  // from the terminal too, and do nothing behind a dialog
   async debugedit() {
     const s = await site(), page = await ready(s.url);
     const key = async (k, code, text) => { for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code, ...(type === "rawKeyDown" && text ? { text } : {}) }); };
@@ -1100,6 +1123,14 @@ const SCENARIOS = {
       assert(await page.run(`document.activeElement.closest("#term") !== null`), "after Debug the keyboard is not in the terminal");
       await key("F7", 118);
       await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4`, 15000);
+      // behind a dialog (Help) F7 and F8 do nothing
+      await click(page, "help-btn");
+      for (const [k, code] of [["F7", 118], ["F8", 119]]) {
+        await key(k, code);
+        const v = await dbgView(page);
+        assert(v.state === "stopped" && v.line === 4, `${k} acted behind the Help dialog: ` + JSON.stringify(v));
+      }
+      await page.run(`document.getElementById("help").close()`);
       // typing in the editor changes nothing: letters, Tab, Enter
       for (const [path, text] of [["script.sh", TEXT], ["lib.sh", "echo in-lib\n"]]) {
         if (path === "lib.sh") { await click(page, "dbg-into"); await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().path === "lib.sh"`, 15000); }
@@ -1120,12 +1151,22 @@ const SCENARIOS = {
     } finally { await page.close(); s.close(); }
   },
   // nothing rewrites the script during a session: Examples, New, Open, the tree's new / rename / delete, a tab's × and
-  // a tab's rename are refused and say why; afterwards they work; breakpoints follow a rename and a delete
+  // a tab's rename are refused and say why; afterwards they work; breakpoints follow a rename and a delete, also of a
+  // file named __proto__, and go with lines a saved file no longer has and with a file deleted in the terminal
   async debuglock() {
     const s = await site(), page = await ready(s.url);
-    const key = (k) => page.run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true }))`);
+    const key = (k, metaKey = false) => page.run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, metaKey: ${metaKey}, bubbles: true }))`);
     const focus = (p) => page.run(`document.querySelector('#files [data-path="${p}"]').focus()`);
+    const bps = () => page.run(`JSON.stringify(JSON.parse(localStorage.getItem("bash.v2")).bps)`);
+    const rename = async (from, to) => {
+      await focus(from); await key("F2");
+      await page.wait(`document.querySelector("#files input")`, 5000);
+      await page.run(`(() => { const i = document.querySelector("#files input"); i.value = ${JSON.stringify(to)}; i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
+      await page.wait(`T.tree().some((e) => e.path === ${JSON.stringify(to)})`, 8000);
+    };
     const LOCK = "Not while debugging";
+    const dir = mkdtempSync(join(tmpdir(), "bash-open-"));
+    writeFileSync(join(dir, "opened.sh"), "echo opened\n");
     try {
       await type(page, "echo 'echo x' > other.sh\r");
       await page.wait(`T.tree().some((e) => e.path === "other.sh")`, 8000);
@@ -1135,7 +1176,8 @@ const SCENARIOS = {
       await dbgWait(page, `T.dbg().state === "stopped"`, 30000);
       const was = () => page.run(`JSON.stringify([T.tree(), [...document.querySelectorAll("#tabs .nm")].map((n) => n.textContent), document.getElementById("src").value])`);
       const before = await was();
-      assert(await page.run(`["new-btn", "open-btn", "examples", "add", "new-file", "new-dir"].every((id) => document.getElementById(id).getAttribute("aria-disabled") === "") && document.querySelector("#tabs .tx").hasAttribute("aria-disabled")`), "the controls do not say they are disabled");
+      const marked = `[...["new-btn", "open-btn", "examples", "add", "new-file", "new-dir"].map((id) => document.getElementById(id)), ...document.querySelectorAll("#tabs .tx, #files [data-act]")]`;
+      assert(await page.run(`${marked}.every((el) => el.getAttribute("aria-disabled") === "true")`), "the controls do not say they are disabled: " + await page.run(`JSON.stringify(${marked}.map((el) => (el.id || el.className) + "=" + el.getAttribute("aria-disabled")))`));
       const refused = async (what, how) => {
         await page.run(`document.getElementById("state").textContent = ""`);
         await how();
@@ -1148,31 +1190,57 @@ const SCENARIOS = {
       await refused("a tab's double-click", () => page.run(`document.querySelector("#tabs .tab").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`));
       await refused("F2 on a tab", async () => { await page.run(`document.querySelector("#tabs .tab").focus()`); await key("F2"); });
       for (const k of ["F2", "Delete"]) await refused(k + " in the tree", async () => { await focus("other.sh"); await key(k); });
+      await refused("Cmd+Backspace in the tree", async () => { await focus("other.sh"); await key("Backspace", true); });
       await refused("the row's ×", () => page.run(`document.querySelector('#files [data-path="other.sh"] [data-act="remove"]').click()`));
+      // a file chosen in Open's window (opened before the session began) is not taken
+      await refused("a file chosen to open", async () => {
+        const { result: { root: doc } } = await page.send("DOM.getDocument");
+        const { result: { nodeId } } = await page.send("DOM.querySelector", { nodeId: doc.nodeId, selector: "#open-in" });
+        await page.send("DOM.setFileInputFiles", { files: [join(dir, "opened.sh")], nodeId });
+      });
       assert((await was()) === before, "something changed during the session");
       await click(page, "debug");
       await dbgWait(page, `T.dbg().state === "ended"`, 15000);
-      assert(await page.run(`!document.getElementById("new-btn").hasAttribute("aria-disabled") && !document.querySelector("#tabs .tx").hasAttribute("aria-disabled")`), "the controls still say they are disabled");
+      assert(!(await state(page)).startsWith(LOCK), "the refusal stays after the end: " + await state(page));
+      assert(await page.run(`${marked}.every((el) => !el.hasAttribute("aria-disabled"))`), "the controls still say they are disabled");
       // afterwards: a rename, and the breakpoint goes with it; a delete takes it away
-      await focus("script.sh"); await key("F2");
-      await page.wait(`document.querySelector("#files input")`, 5000);
-      await page.run(`(() => { const i = document.querySelector("#files input"); i.value = "s2.sh"; i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
-      await page.wait(`T.tree().some((e) => e.path === "s2.sh")`, 8000);
-      assert((await page.run(`JSON.stringify(JSON.parse(localStorage.getItem("bash.v2")).bps)`)) === '{"s2.sh":[4]}', "the breakpoint did not follow the rename");
+      await rename("script.sh", "s2.sh");
+      assert((await bps()) === '{"s2.sh":[4]}', "the breakpoint did not follow the rename");
       await focus("s2.sh"); await key("Delete");
       await page.wait(`document.getElementById("ask").open`, 5000); await click(page, "ask-yes");
       await page.wait(`!T.tree().some((e) => e.path === "s2.sh")`, 8000);
-      assert((await page.run(`JSON.stringify(JSON.parse(localStorage.getItem("bash.v2")).bps)`)) === "{}", "the breakpoint of a deleted file stayed");
+      assert((await bps()) === "{}", "the breakpoint of a deleted file stayed");
+      // a line past a file's end loses its breakpoint when the file is saved
+      await page.run(`document.querySelector('#files [data-path="other.sh"]').click()`);
+      await page.wait(`document.querySelector("#tabs .on .nm")?.textContent === "other.sh"`, 5000);
+      await setCode(page, "echo 1\necho 2\necho 3\n");
+      await page.run(`document.querySelector('#lines .ln:nth-child(3)').click()`);
+      assert((await bps()) === '{"other.sh":[3]}', "no breakpoint on line 3 of other.sh: " + await bps());
+      await setCode(page, "echo 1\n");
+      await page.wait(`localStorage.getItem("bash.v2").includes('"bps":{}')`, 10000).catch(async () => { throw new Error("a breakpoint past the end of the saved file stayed: " + await bps()); });
+      // a file named like an Object property is a file like any other: its breakpoint is kept, drawn and follows a rename
+      await type(page, "echo 'echo c' > constructor\r");
+      await page.wait(`T.tree().some((e) => e.path === "constructor")`, 8000);
+      await page.run(`document.querySelector('#files [data-path="constructor"]').click()`);
+      await page.wait(`document.querySelector("#tabs .on .nm")?.textContent === "constructor"`, 5000);
+      await page.run(`document.querySelector('#lines .ln:nth-child(1)').click()`);
+      assert((await bps()) === '{"constructor":[1]}' && await page.run(`document.querySelector("#lines .ln:nth-child(1)").classList.contains("bp")`), "no breakpoint can be set in a file named constructor: " + await bps());
+      await rename("constructor", "__proto__");
+      assert((await bps()) === '{"__proto__":[1]}', "the breakpoint did not follow the rename to __proto__: " + await bps());
+      // a file deleted in the terminal: its breakpoint goes when the tree's listing comes back
+      await type(page, "rm __proto__\r");
+      await page.wait(`!T.tree().some((e) => e.path === "__proto__")`, 8000);
+      await page.wait(`localStorage.getItem("bash.v2").includes('"bps":{}')`, 5000).catch(async () => { throw new Error("the breakpoint of a file deleted in the terminal stayed: " + await bps()); });
       clean(page);
-    } finally { await page.close(); s.close(); }
+    } finally { await page.close(); s.close(); rmSync(dir, { recursive: true, force: true }); }
   },
   // a debug inside the debugged script neither opens a second panel nor ends the first; a double click on Next line
-  // answers one stop
+  // answers one stop; a second end changes nothing; two stops at once each get their turn
   async debugnest() {
     const s = await site(), page = await ready(s.url);
     try {
       await type(page, "echo 'echo inner-$((2 * 3))' > inner.sh\r");
-      await setCode(page, "#!/bin/bash\necho one\ndebug inner.sh\necho two\necho three\n");
+      await setCode(page, "#!/bin/bash\necho one\ndebug inner.sh\necho two\necho three\necho \"sess=$PPID\"\n");
       await click(page, "debug");
       await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 2`, 30000);
       const sess = await page.run(`T.dbg().count`);
@@ -1186,13 +1254,33 @@ const SCENARIOS = {
       await click(page, "dbg-cont");
       await dbgWait(page, `T.dbg().state === "ended"`, 30000);
       assert((await page.run("T.dbg().exit")) === 0, "the end is not the outer script's");
+      // a second end of the session (any program can write one into the channel) changes nothing: the first counts.
+      // A stop of the same session written after it is answered: then the end has been taken in too.
+      const id = /sess=(\d+)/.exec(await page.run("T.screen()"))?.[1], d = `/tmp/.dbg/s.${id}`;
+      assert(id, "the script did not say its session");
+      await type(page, `mkdir -p ${d} && mkfifo ${d}/r.123 && exec 7<>${d}/r.123; printf 'end\\t%s\\t9\\nstop\\t%s\\t123\\t1\\t/x\\t1\\t0\\t0\\tc\\n' ${id} ${id} 1<>/tmp/.dbg/ev; read -r a <&7; exec 7<&-; rm -rf ${d}; echo "answered-$a"\r`);
+      await shows(page, "answered-x");
+      assert((await page.run("T.dbg().exit")) === 0 && (await page.run(`document.getElementById("dbg-at").textContent`)) === "Ended with exit code 0", "a second end changed the ended session: " + await page.run(`document.getElementById("dbg-at").textContent`));
+      // a pipeline of two blocks: both stop at once; one is shown, the other waits its turn and is shown after it
+      await setCode(page, '#!/bin/bash\n{ echo a; echo b; } | { while read -r l; do echo "got-$l"; done; }\necho "end-$((3 * 3))"\n');
+      await click(page, "debug");      // Close debugger
+      await click(page, "debug");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 2`, 30000);
+      for (let i = 0; i < 80 && (await page.run("T.dbg().state")) === "stopped"; i++) {
+        const c = await page.run("T.dbg().count");
+        await click(page, "dbg-into");
+        await dbgWait(page, `T.dbg().state === "ended" || (T.dbg().state === "stopped" && T.dbg().count > ${c})`, 15000);
+      }
+      await shows(page, "end-9");
+      assert((await page.run("T.dbg().state")) === "ended" && /got-a[\s\S]*got-b/.test(await page.run("T.screen()")), "the pipeline did not run to its end under Step into");
       clean(page);
     } finally { await page.close(); s.close(); }
   },
-  // the channel removed or killed in the terminal: the next Debug works
+  // the channel removed or killed in the terminal: the next Debug works, and so does a `debug` typed by hand
   async debugagain() {
     const s = await site(), page = await ready(s.url);
     const once = async () => {
+      if ((await page.run("T.dbg().state")) === "ended") await click(page, "debug");      // Close debugger
       await click(page, "debug");
       await dbgWait(page, `T.dbg().state === "stopped"`, 30000);
       await click(page, "dbg-cont");
@@ -1207,10 +1295,16 @@ const SCENARIOS = {
       await once();
       await type(page, `echo "[$(ls -A /tmp/.dbg | tr '\\n' ' ')|$(ps -eo args | grep -c '[c]han.pid && exec')]"\r`);
       await shows(page, "[chan.pid ev |1]");
+      // killed with nothing pressed: the page puts the channel back by itself, and a `debug` typed by hand is heard
+      await type(page, `p=$(cat /tmp/.dbg/chan.pid); kill "$p"; until c=$(cat /tmp/.dbg/chan.pid) && [ "$c" != "$p" ] && ps -o pid= --ppid "$c" | grep -q .; do sleep 0.1; done; debug script.sh\r`);
+      await dbgWait(page, `T.dbg().state === "stopped"`, 30000);
+      await click(page, "dbg-cont");
+      await shows(page, "What is your name?"); await type(page, "Cy\r");
+      await dbgWait(page, `T.dbg().state === "ended"`, 30000);
       clean(page);
     } finally { await page.close(); s.close(); }
   },
-  // what comes from the script is text: markup in a value, U+202E in a value and in the command
+  // what comes from the script is text: markup in a value, U+202E in a value, in the command and in the script's name
   async debugtext() {
     const s = await site(), page = await ready(s.url);
     try {
@@ -1228,6 +1322,15 @@ const SCENARIOS = {
       await click(page, "dbg-cont");      // no breakpoint: the trap goes, the script runs free
       await dbgWait(page, `T.dbg().state === "ended"`, 30000);
       await shows(page, "traps=[0]");
+      // a script in ~/project whose name the page does not handle (U+202E in it): said so, and masked in the status
+      // line and the bar
+      await type(page, "printf 'echo hi\\n' > $'a\\u202eb.sh'; debug $'a\\u202eb.sh'\r");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().path === null`, 30000);
+      const said = await state(page), bar = await page.run(`document.getElementById("dbg-bar").textContent`);
+      assert(said === "a�b.sh is in ~/project, but its name has characters the page does not handle: the debugger shows its stops, not its text", "the status line does not say the name is the trouble: " + JSON.stringify(said));
+      assert(!bar.includes("‮") && bar.includes("a�b.sh"), "the bar shows the name with its U+202E: " + JSON.stringify(bar));
+      await click(page, "dbg-cont");
+      await dbgWait(page, `T.dbg().state === "ended"`, 30000);
       clean(page);
     } finally { await page.close(); s.close(); }
   },
@@ -1264,8 +1367,76 @@ const SCENARIOS = {
       }
     } finally { await page.close(); s.close(); }
   },
+  // one Debug at a time, given up after 10 s: while the debugger's file is held back Debug says it is starting, then
+  // that it did not start, and types nothing when the file comes; a double click types the command once. The keyboard
+  // stays on the step keys. After the end "Close debugger" only closes, a refused Debug or Run keeps the look-back, F8
+  // starts a new Debug, and the band's Stop ends it.
+  async debugstart() {
+    let release;
+    const held = new Promise((ok) => (release = ok));
+    const s = await site(true, (url) => (url.includes("debug-hook.sh") ? held : null)), page = await ready(s.url);
+    const typed = async () => (await page.run("T.screen()")).split("debug script.sh").length - 1;
+    const focused = () => page.run("document.activeElement.id || document.activeElement.tagName");
+    const says = (text, ms, what) => page.wait(`document.getElementById("state").textContent === ${JSON.stringify(text)}`, ms).catch(async () => { throw new Error(`${what}: ${await state(page)}`); });
+    try {
+      assert(!(await page.run("T.dbg().installed")), "the debugger was set up although its file was held back");
+      await click(page, "debug");
+      await says(STARTING, 5000, "the status line does not say the debugger is starting");
+      await click(page, "debug"); await press(page, "F8", 119);      // while it starts: nothing more
+      await says(NO_START, 30000, "the status line does not say the debugger did not start");
+      release();
+      await page.wait("T.dbg().installed", 30000);
+      await type(page, "echo idle-$((4 + 4))\r"); await shows(page, "idle-8");
+      await page.run(`(() => { const b = document.getElementById("debug"); b.click(); b.click(); })()`);
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4`, 30000);
+      assert((await typed()) === 1, `the command was typed ${await typed()} times:\n` + await page.run("T.screen()"));
+      await click(page, "new-btn");      // refused: said until the end
+      assert((await state(page)).startsWith("Not while debugging"), "New was not refused: " + await state(page));
+      // Enter on Next line: line 4 reads a name, so the script runs (waits) until one is typed
+      await page.run(`document.getElementById("dbg-next").focus()`);
+      await press(page, "Enter", 13, "\r");
+      await dbgWait(page, `T.dbg().state === "running"`, 5000);
+      assert(await page.run(`document.getElementById("dbg-next").getAttribute("aria-disabled") === "true"`), "Next line does not say it is unavailable while the script runs");
+      await press(page, "Enter", 13, "\r"); await press(page, " ", 32, " "); await press(page, "F7", 118);      // nothing to answer
+      assert((await page.run("T.dbg().state")) === "running" && !(await state(page)).startsWith("The debugger lost"), "a step key acted while the script ran: " + await state(page));
+      await type(page, "Ann\r");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 6`, 15000);
+      assert((await focused()) === "dbg-next", "after a step the keyboard is not on Next line: " + await focused());
+      await page.run(`document.getElementById("dbg-cont").focus()`);
+      await press(page, "Enter", 13, "\r");
+      await dbgWait(page, `T.dbg().state === "ended"`, 30000);
+      await shows(page, "Hello, Ann!");
+      assert((await focused()) === "dbg-back", "at the end the keyboard is not on Back: " + await focused());
+      assert(!(await state(page)).startsWith("Not while debugging"), "the refusal stays after the end: " + await state(page));
+      // a Debug (F8) or a Run the busy terminal refuses leaves the ended session to look back at
+      const look = JSON.stringify(await dbgView(page));
+      await type(page, "bash -c 'echo held-$((3 + 3)); exec cat'\r"); await shows(page, "held-6");
+      await press(page, "F8", 119);
+      await says(BUSY, 10000, "F8 at a busy terminal was not refused");
+      assert(JSON.stringify(await dbgView(page)) === look, "a refused Debug threw the look-back away: " + JSON.stringify(await dbgView(page)));
+      await page.run(`document.getElementById("state").textContent = ""`);
+      await click(page, "run");
+      await says(BUSY, 10000, "Run at a busy terminal was not refused");
+      assert(JSON.stringify(await dbgView(page)) === look, "a refused Run threw the look-back away: " + JSON.stringify(await dbgView(page)));
+      await type(page, "\x03"); await page.wait("T.screen().endsWith('⇒')", 10000);
+      // Close debugger closes, and runs nothing
+      await click(page, "debug");
+      assert((await page.run("T.dbg().state")) === "off", "Close debugger did not close the panel");
+      await type(page, "echo closed-$((5 + 5))\r"); await shows(page, "closed-10");
+      assert((await page.run("T.dbg().state")) === "off" && (await typed()) === 1, "Close debugger started a new run:\n" + await page.run("T.screen()"));
+      // F8 starts a new Debug; the band's Stop ends it as Stop debugging does
+      await press(page, "F8", 119);
+      await dbgWait(page, `T.dbg().state === "stopped"`, 30000);
+      await click(page, "stop");
+      await dbgWait(page, `T.dbg().state === "ended"`, 15000);
+      assert((await page.run(`document.getElementById("dbg-at").textContent`)) === "Stopped", "the band's Stop did not stop the session: " + await page.run(`document.getElementById("dbg-at").textContent`));
+      clean(page);
+    } finally { release(); await page.close(); s.close(); }
+  },
 };
 const dbgView = (page) => page.run("JSON.stringify(T.dbg())").then(JSON.parse);
+// a key pressed and let go, as the keyboard does it; text: what it types (Enter, Space activate a button)
+const press = async (page, key, code, text) => { for (const type of [text ? "keyDown" : "rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key, code: key === " " ? "Space" : key, windowsVirtualKeyCode: code, ...(type === "keyDown" ? { text } : {}) }); };
 // a wait on the debugger that says, when it times out, where the session was
 const dbgWait = (page, cond, ms) => page.wait(cond, ms).catch(async (e) => {
   throw new Error(`${e.message}\nT.dbg(): ${await page.run("JSON.stringify(T.dbg())")}\nstatus: ${await state(page)}\nterminal: ${(await page.run("T.screen()")).slice(-600)}`);

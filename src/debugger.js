@@ -8,6 +8,7 @@ import { parseDeclare, DUMP_MAX } from "./dump.js";
 import { toProject } from "./steps.js";
 
 export const DBG = "/tmp/.dbg", HOOK_PATH = "/usr/local/lib/bash-debug/hook.sh", CMD_PATH = "/usr/local/bin/debug";
+export const START_MS = 10000;      // a set-up that takes longer has failed (the page says so; Debug tries again)
 /** The channel: events of every session come out of the pipe ev on stdout; a line "PID SESS REPLY" on stdin goes into
  *  that stop's reply pipe, and only when it is one (a pid nobody waits on makes no file and blocks nothing).
  *  Its cat ends with it (killed, hung up, or its stdin at an end), so its output ends and the page knows (on.lost).
@@ -115,7 +116,7 @@ rm -rf "/tmp/.dbg/s.$S"
 exit 0`;
 
 export class Debugger {
-  #vm; #files; #on; #installed = null; #in = null; #chan = null;
+  #vm; #files; #on; #installed = null; #ensuring = null; #in = null; #chan = null;
   #cwd = new Map();      // sess -> the directory it started in, to name the files of its stops
   #ended = new Set();    // sessions whose end the handlers have had
   #stopping = new Map(); // sess -> { killed, done, result }: a session Stop is ending
@@ -129,8 +130,11 @@ export class Debugger {
   /** Writes the two files as root and starts the channel. A second call does nothing. */
   install() { return (this.#installed ??= this.#install().catch((e) => { this.#installed = null; throw e; })); }
 
-  /** As install, and installs again when the channel's pipe or process is gone (`rm -rf /tmp/.dbg`, a kill). */
-  async ensure() {
+  /** As install, and installs again when the channel's pipe or process is gone (`rm -rf /tmp/.dbg`, a kill).
+   *  Two at once share one: each alone would start a channel. */
+  ensure() { return (this.#ensuring ??= this.#ensure().finally(() => { this.#ensuring = null; })); }
+
+  async #ensure() {
     await this.install();
     const r = await this.#vm.exec("sh", ["-c", `[ -p ${DBG}/ev ] && kill -0 "$(cat ${DBG}/chan.pid)"`]).catch(() => null);
     if (r?.exitCode === 0) return;
@@ -170,7 +174,8 @@ export class Debugger {
       const fn = this.#on?.lost;
       if (fn) queueMicrotask(fn);
     });
-    await ready;
+    const late = setTimeout(() => said.no(new Error("the debugger's channel did not start")), START_MS);
+    try { await ready; } finally { clearTimeout(late); }
   }
 
   #event(line) {

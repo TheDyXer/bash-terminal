@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createKernel } from "unkernel";
 import { Shell, PROJECT } from "../src/shell.js";
-import { Debugger, parseEvent, HOOK_PATH, CMD_PATH } from "../src/debugger.js";
+import { Debugger, parseEvent, HOOK_PATH, CMD_PATH, START_MS } from "../src/debugger.js";
 import { decide, reply, bpLine } from "../src/steps.js";
 import { images } from "./images.mjs";
 
@@ -75,6 +75,36 @@ test("Stop still ends the session's processes when letting them go on after Ctrl
   await dbg.install();
   await assert.rejects(dbg.stop({ pid: 7, write: async () => {} }, 4242), /failing/);
   assert.deepEqual(phases, ["scan", "cont", "kill"]);
+});
+
+// a Linux whose channel says ready (or never does) and whose check of the channel always fails
+const fakeVm = (ready = true) => {
+  const vm = { spawns: 0,
+    exec: async (cmd, args) => ({ exitCode: cmd === "sh" && args[1].includes("kill -0") ? 1 : 0, stdout: "", stderr: "" }),
+    spawn: async () => (vm.spawns++, { stdin: new WritableStream(), stdout: new ReadableStream({ start: (c) => ready && c.enqueue(new TextEncoder().encode("ready\n")) }), stderr: new ReadableStream(), close: async () => {} }),
+  };
+  return vm;
+};
+
+test("ensure: two at once (a double click) share one install: one channel", async () => {
+  const vm = fakeVm(), dbg = new Debugger(vm, { hook: "", cmd: "" }, {});
+  await dbg.install();
+  vm.spawns = 0;
+  await Promise.all([dbg.ensure(), dbg.ensure()]);
+  assert.equal(vm.spawns, 1);
+});
+
+test("install gives up when the channel never says ready: after START_MS", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const vm = fakeVm(false), dbg = new Debugger(vm, { hook: "", cmd: "" }, {});
+  let err = null;
+  dbg.install().catch((e) => (err = e));
+  const turns = async () => { for (let i = 0; i < 50; i++) await new Promise(setImmediate); };
+  await turns();      // the files written, the channel started: it waits for ready
+  assert.equal(vm.spawns, 1);
+  t.mock.timers.tick(START_MS);
+  await turns();
+  assert.match(String(err?.message), /did not start/);
 });
 
 after(() => { setTimeout(() => process.exit(0), 200).unref(); });      // the kernel's worker threads keep Node alive otherwise

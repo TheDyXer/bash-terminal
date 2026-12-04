@@ -152,6 +152,7 @@ async function writeOut(path) {
     const r = await shell.write(path, t);
     known.set(path, { size: r.size, mtime: r.mtime, seen: r.mtime });      // so the next look reads it once more, and finds the same text
     if (files.get(path) === t) dirty.delete(path);
+    debug.prune();      // a breakpoint past the end of the text just written goes
     if (note.startsWith(failed)) say("");
   } catch (e) { say(`${failed} ${shown(e && e.message || e)}`, "err"); }
 }
@@ -259,6 +260,7 @@ async function look() {
     ...[...dirty].filter((p) => !at.has(p) && !known.has(p) && typeof files.get(p) === "string").map((path) => ({ path, dir: false }))];
   grey = new Map([...why].filter(([, w]) => w));
   for (const [p, w] of odd) grey.set(p, w);
+  debug.prune();      // the breakpoints of files gone from the folder go, and of lines a file no longer has
   // a grey folder (.git, node_modules) starts closed: its rows would fill the panel; a click opens it as any folder
   let shut = false;
   for (const e of found.entries) if (e.dir && grey.has(e.path) && !greyDirs.has(e.path)) { greyDirs.add(e.path); if (!st.closed.includes(e.path)) { st.closed.push(e.path); shut = true; } }
@@ -590,11 +592,13 @@ async function run(dbg = false) {
     settle();
     term.focus();      // what the script asks for is typed there
     count(dbg ? "Debug" : "Run");
+    if (!dbg) debug.ran();
   } catch (e) { fail(e); }
 }
 $("run").addEventListener("click", () => run());
 $("stop").addEventListener("click", () => { pty?.write("\x03"); term?.focus(); if (busy) settle(); });
-document.addEventListener("keydown", (e) => { if (e.key === "F9" && !e.repeat) { e.preventDefault(); run(); } });      // F7 and F8: debug-page.js
+// not behind a dialog (Help, a question); F7 and F8: debug-page.js
+document.addEventListener("keydown", (e) => { if (e.key === "F9") { e.preventDefault(); if (!e.repeat && !document.querySelector("dialog[open]")) run(); } });
 
 // ---------- the terminal: xterm.js on a login shell of the Linux ----------
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();

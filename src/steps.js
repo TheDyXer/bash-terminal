@@ -123,13 +123,47 @@ export function bpLine(text, line) {
  *  `.` and `..` are resolved as text: through a symlink the kernel may have meant another file, but never one outside
  *  ~/project that this would name. */
 export function toProject(src, cwd) {
+  const rel = inProject(src, cwd);
+  return rel !== null && okPath(rel) ? rel : null;
+}
+/** As toProject, also for a name okPath refuses: the path under PROJECT, or null when it is outside. */
+export function inProject(src, cwd) {
   if (typeof src !== "string" || !src || src.endsWith("/")) return null;      // a folder, never a file to open
   const full = src.startsWith("/") ? src : typeof cwd === "string" && cwd.startsWith("/") ? cwd + "/" + src : null;
   if (full === null) return null;
   const parts = [];
   for (const p of full.split("/")) if (p === "..") parts.pop(); else if (p && p !== ".") parts.push(p);
   const path = "/" + parts.join("/");
-  if (!path.startsWith(PROJECT + "/")) return null;
-  const rel = path.slice(PROJECT.length + 1);
-  return okPath(rel) ? rel : null;
+  return path.startsWith(PROJECT + "/") ? path.slice(PROJECT.length + 1) : null;
+}
+
+/** bash.v2's breakpoints as kept: { path: [line] }, whole lines above 0, once each and in order; a path without lines
+ *  is left out, and anything else stored gives {}. Without a prototype: a file may be called constructor or __proto__. */
+export function bpsOf(raw) {
+  const ok = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}, out = Object.create(null);
+  for (const [p, l] of Object.entries(ok)) {
+    const lines = Array.isArray(l) ? [...new Set(l.filter((n) => Number.isSafeInteger(n) && n > 0))].sort((a, b) => a - b) : [];
+    if (lines.length) out[p] = lines;
+  }
+  return out;
+}
+/** A file or folder renamed (to) or deleted (null): its breakpoints go with it. Changes list (bpsOf's) in place. */
+export function followBps(list, from, to) {
+  for (const p of Object.keys(list)) {
+    if (p !== from && !p.startsWith(from + "/")) continue;
+    if (to !== null) list[to + p.slice(from.length)] = list[p];
+    delete list[p];
+  }
+}
+/** A file that is gone (text(path) is no string) loses its breakpoints, a file the lines past its end. In place.
+ *  -> whether list changed */
+export function pruneBps(list, text) {
+  let changed = false;
+  for (const p of Object.keys(list)) {
+    const t = text(p), n = typeof t === "string" ? t.split("\n").length : 0, kept = list[p].filter((l) => l <= n);
+    if (kept.length === list[p].length) continue;
+    changed = true;
+    if (kept.length) list[p] = kept; else delete list[p];
+  }
+  return changed;
 }
