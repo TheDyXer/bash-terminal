@@ -158,7 +158,7 @@ mkdir -p -- "$1" && mv -- "$2" "$3"`, [PROJECT, parent(to), from, to]));
 
   /** Types the command that runs the script into the terminal, as a person would.
    *  -> { busy: true } when the shell is not at its prompt (a program has the terminal): nothing is typed. */
-  async run(path) {
+  async run(path, how = "bash") {
     ok(path);
     const pty = this.#pty;
     if (!pty) throw new Error("the terminal is not open");
@@ -168,7 +168,10 @@ mkdir -p -- "$1" && mv -- "$2" "$3"`, [PROJECT, parent(to), from, to]));
     const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     if (f[2] !== f[5]) return { busy: true };
     // Ctrl+E Ctrl+U: clear what may be typed at the prompt already; okPath leaves nothing the shell would read as code
-    await pty.write("\x05\x15" + (cwd === PROJECT ? "" : "cd ~/project && ") + "bash " + path + "\n");
+    await pty.write("\x05\x15" + (cwd === PROJECT ? "" : "cd ~/project && ") + how + " " + path + "\n");
     return { busy: false };
   }
+
+  /** As run, typing `debug PATH`: the page's debugger stops before each command. -> { busy } */
+  async debug(path) { return this.run(path, "debug"); }
 }
