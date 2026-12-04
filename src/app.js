@@ -127,6 +127,7 @@ async function loadProject() {
   if (!open.length) { const first = [...files.keys()].find((p) => typeof files.get(p) === "string"); if (first) open.push(first); }
   const closed = Array.isArray(saved?.closed) ? saved.closed.filter((p) => typeof p === "string") : [];
   st = { open, cur: open.includes(saved?.cur) ? saved.cur : open[0] || "", bottom: +saved?.bottom || 0, closed };
+  if (store.lasting) saveState();      // a reload opens the same tabs even when no tab was touched
   listing = [...files].map(([path, t]) => ({ path, dir: t === null }));      // until the Linux is up, the tree is the browser's copy
 }
 

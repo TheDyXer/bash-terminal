@@ -298,6 +298,14 @@ const SCENARIOS = {
   async tree() {
     const s = await site(), page = await ready(s.url);
     try {
+      // a file made in the terminal comes before script.sh, and no tab was touched: a reload opens script.sh, the tab that was open
+      await type(page, "echo first > a.sh\r");
+      await page.wait(`${idbGet("a.sh")}.then((v) => v === "first\\n")`, 8000);
+      await page.run("location.reload()");
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      await page.wait(`T.tree().some((e) => e.path === "a.sh")`, 8000);
+      const tabs = await page.run(`JSON.stringify([[...document.querySelectorAll("#tabs .nm")].map((n) => n.textContent), document.querySelector("#tabs .on .nm")?.textContent])`);
+      assert(tabs === JSON.stringify([["script.sh"], "script.sh"]), "after a reload the tabs are not the ones that were open: " + tabs);
       await type(page, "echo hi > made.txt; mkdir lib .git; echo x > lib/a.sh; echo ref > .git/HEAD; head -c 2000000 /dev/urandom > big.bin; printf 'a\\0b' > bin.dat\r");
       await page.wait(`T.tree().some((e) => e.path === "made.txt") && T.tree().some((e) => e.path === "big.bin" && e.grey === "size")`, 8000);      // listed while it is written, it is not grey yet
       const t = await page.run("JSON.stringify(T.tree())");
