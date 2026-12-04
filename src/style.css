@@ -268,6 +268,8 @@ html.phone, .phone body { overflow: hidden; overscroll-behavior: none; }
     gap: 6px; height: 21px; padding: 0; border: 0; font: 600 10.5px/21px var(--disp); }
   [data-look="a"]:not(.phone) #files h2, [data-look="a"]:not(.phone) .btitle h2 { flex: none; padding: 0 8px; background: var(--wash); color: var(--muted); font: inherit; text-transform: lowercase; }
   [data-look="a"]:not(.phone) #files h2 { margin-right: auto; }
+  [data-look="a"]:not(.phone) #files .head { left: 10px; right: 10px; flex-wrap: nowrap; gap: 4px; }      /* the three on one line in 244 px */
+  [data-look="a"]:not(.phone) #files h2, [data-look="a"]:not(.phone) #files .head .soft { padding: 0 6px; }
   [data-look="a"]:not(.phone) .btitle { gap: 0; }
   [data-look="a"]:not(.phone) .btitle h2 { padding-right: 0; }
   [data-look="a"]:not(.phone) .btitle h2::after { content: ":"; content: ":" / ""; }
