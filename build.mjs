@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("./", import.meta.url));
 const site = root + "dist/site/";
-if (!existsSync(root + "out/debian.erofs")) throw new Error("out/debian.erofs is missing: run `npm run get-image`");
+if (!existsSync(root + "out/debian.erofs")) throw new Error("out/debian.erofs is missing: run `npm run images debian`");
 const sha = (...parts) => parts.reduce((h, p) => h.update(p), createHash("sha256")).digest("hex");
 const versionOf = (name) => JSON.parse(readFileSync(root + `node_modules/${name}/package.json`, "utf8")).version;
 

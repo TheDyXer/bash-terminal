@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { distroHeader, readHeader, prefetchFor } from "../image/header.mjs";
+import { fetchPinned } from "../image/download.mjs";
 const MiB = 1048576;
 
 test("distroHeader: unkernel's 128 bytes, and back", () => {
@@ -22,4 +28,27 @@ test("prefetchFor: whole up to 16 MiB, else the reads' end and 256 KiB, in whole
   assert.equal(prefetchFor(37392384, 7.3 * MiB), 8 * MiB);
   assert.equal(prefetchFor(37392384, 7 * MiB), 8 * MiB);
   assert.equal(prefetchFor(20 * MiB, 19.9 * MiB), 20 * MiB);
+});
+
+test("fetchPinned: kept only when it matches its pin, never under its name half-written or wrong", async () => {
+  const body = Buffer.from("a distro's root file system\n");
+  const pin = createHash("sha256").update(body).digest("hex");
+  const server = http.createServer((req, res) => res.end(req.url === "/good" ? body : Buffer.from("something else\n")));
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  const dir = mkdtempSync(join(tmpdir(), "fetch-pinned-")), file = join(dir, "root.tar.gz");
+  try {
+    await fetchPinned(url + "good", pin, file);
+    assert.deepEqual(readFileSync(file), body);
+    await fetchPinned(url + "bad", pin, file);      // there already and right: not fetched again
+    rmSync(file);
+    await assert.rejects(fetchPinned(url + "bad", pin, file), /differs from its pin.*owner's decision/s);
+    assert.deepEqual(readdirSync(dir), []);
+    writeFileSync(file, "changed on disk\n");
+    await assert.rejects(fetchPinned(url + "good", pin, file), /differs from its pin/);
+    assert.deepEqual(readdirSync(dir), []);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

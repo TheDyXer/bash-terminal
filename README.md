@@ -38,6 +38,18 @@ node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 | `src/sw.js` | Keeps the downloads (the image in 256 KiB chunks), so a second visit works offline |
 | `proxy/server.mjs` | The terminal's internet: a Wisp relay (wisp-js) and its limits. Read its first lines before changing it |
 | `build.mjs` | `dist/site`, with versions in the paths of everything that may be cached for good |
+| `image/build.mjs` | The disk images (`npm run images`): each distro's recipe in `image/recipes.mjs`, run inside an unkernel guest |
+
+## The image
+
+`image/build.mjs` makes `out/ID.erofs` from unkernel's own image (Debian 13 plus `tree`; Alpine 3.24 plus bash, tree
+and curl): the distro's package manager installs into the tree inside an unkernel guest, so nothing it downloads runs
+on the build machine. Every download is pinned by its SHA-256 in `image/recipes.mjs`, but the packages are not: they
+come from the distro's archive on the build day, checked by its signing keys (which come with the pinned base), so a
+rebuild is not byte-for-byte the same image. `image/packages/ID.txt` lists the packages and versions of the image
+built last, which is the one published. `image/rootfs/` (unkernel's files, laid into the images) is GPL-2.0-or-later,
+text in `image/rootfs/LICENSE`; `image/mkfs/` (unkernel's patch to mkfs.erofs and the script that builds it) is
+GPL-2.0-or-later, text in `image/mkfs/LICENSE`. Everything else in the repository is MIT (`LICENSE`).
 
 ## How Run works
 
@@ -57,7 +69,6 @@ Linux has no internet.
 
 ## Not built (on purpose, so far)
 
-A debugger (step, breakpoints, variables: bash's DEBUG trap), other distros than Debian, an image of our own with
-nano, man pages and shellcheck preinstalled (today: `sudo apt install`), a disk that survives a reload (only the text
-files of `~/project` do), autocomplete, a formatter (shfmt), colours for here-documents, a project per browser tab
-(a second tab's changes are not kept).
+A debugger (step, breakpoints, variables: bash's DEBUG trap), nano, man pages and shellcheck in the image (today:
+`sudo apt install`), a disk that survives a reload (only the text files of `~/project` do), autocomplete, a formatter
+(shfmt), colours for here-documents, a project per browser tab (a second tab's changes are not kept).
