@@ -17,11 +17,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const assert = (ok, text) => { if (!ok) throw new Error(text); };
 
 /** A server of the built site on a free port; relay: with the terminal's internet on /wisp/. hold(url): a promise
- *  the answer to that request waits for (a slow or hung download), or null. */
+ *  the answer to that request waits for (a slow or hung download), or null; a number instead: that status, no file. */
 async function site(relay = true, hold = null) {
   if (LIVE) return { url: LIVE, close() {} };
   const server = await serve(0, { "/": root + "dist/site" });
-  if (hold) { const [answer] = server.listeners("request"); server.removeAllListeners("request"); server.on("request", async (req, res) => { await hold(req.url); answer(req, res); }); }
+  if (hold) {
+    const [answer] = server.listeners("request"); server.removeAllListeners("request");
+    server.on("request", async (req, res) => { const status = await hold(req.url); if (status > 0) res.writeHead(status).end(); else answer(req, res); });
+  }
   const url = `http://127.0.0.1:${server.address().port}/`;
   if (relay) server.on("upgrade", createRelay({ origins: [url.slice(0, -1)], log: () => {} }).upgrade);
   return { url, close() { server.closeAllConnections(); server.close(); } };
@@ -1352,8 +1355,14 @@ const SCENARIOS = {
       const tb = document.getElementById("tabs"); if (tb.scrollWidth > tb.clientWidth + 1) out.push("the tabs are squeezed");
       if (document.documentElement.scrollWidth > innerWidth) out.push("the page is wider than the window");
       return out.join(", "); })()`;
+    // the panel: a column of its own from 1100 px, under 1100 px under the editor and over the terminal; the editor
+    // keeps 60 characters of code either way (counted with a scrollbar, which a long script has)
+    const placed = (w) => `(() => { const r = (id) => document.getElementById(id).getBoundingClientRect(), [f, e, p, t] = ["files", "ed", "dbg", "term"].map(r);
+      const chars = (document.getElementById("ed").offsetWidth - 15 - document.getElementById("gut").offsetWidth - 18) / T.cell[0];
+      const ok = ${w} < 1100 ? p.top >= e.bottom - 0.5 && p.bottom <= t.top + 0.5 && p.left >= f.right - 0.5 : p.left >= e.right - 0.5 && p.left >= t.right - 0.5;
+      return ok && chars >= 60 ? "" : JSON.stringify({ chars: chars.toFixed(1), files: [f.left, f.right], ed: [e.left, e.top, e.right, e.bottom], dbg: [p.left, p.top, p.right, p.bottom], term: [t.left, t.top, t.right] }); })()`;
     try {
-      for (const w of [821, 900, 1000, 1100, 1280, 1440]) {
+      for (const w of [821, 900, 1000, 1099, 1100, 1200, 1280, 1440]) {
         await page.size(w, 900);
         await page.wait(`document.documentElement.clientWidth === ${w}`);
         for (const [label, dbg] of [["Debug", ""], ["Stop debugging", "on"], ["Close debugger", "ended"]]) {
@@ -1362,6 +1371,8 @@ const SCENARIOS = {
           const bad = await page.run(fits);
           assert(!bad, `at ${w} px with "${label}": ${bad}`);
           assert((await page.run(statusLines)) === 2, `at ${w} px with "${label}" a long status does not take two lines`);
+          const where = dbg && await page.run(placed(w));
+          assert(!where, `at ${w} px the panel is not where it belongs, or the editor is too narrow: ${where}`);
           if (dbg === "on") await page.shot(shots + `debug-band-${w}.png`);
         }
       }
@@ -1433,6 +1444,131 @@ const SCENARIOS = {
       clean(page);
     } finally { release(); await page.close(); s.close(); }
   },
+  // a set-up that failed: Debug stays a key that acts (not "unavailable"), the status line says why and that Debug can
+  // be pressed again, and the next press sets up and starts
+  async debugretry() {
+    let fail = true;
+    const s = await site(true, (url) => (fail && url.includes("debug-hook.sh") ? 404 : null)), page = await ready(s.url);
+    try {
+      await click(page, "debug");
+      await page.wait(`document.getElementById("state").textContent.startsWith("The debugger could not be set up")`, 30000)
+        .catch(async () => { throw new Error("a failed set-up is not said: " + await state(page)); });
+      assert((await state(page)).endsWith("press Debug to try again"), "the status line does not say Debug can be pressed again: " + await state(page));
+      assert(!(await page.run(`document.getElementById("debug").hasAttribute("aria-disabled")`)), "Debug says it is unavailable, although pressing it tries again");
+      fail = false;
+      await click(page, "debug");
+      await dbgWait(page, `T.dbg().state === "stopped"`, 30000);
+      await click(page, "debug");
+      await dbgWait(page, `T.dbg().state === "ended"`, 15000);
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // look A: the debugger is a tile under the editor, its keys and caption on that tile's top border, and the bar at the
+  // bottom takes the focus colour and says where; at 900 px (B's arrangement in A's colours) the panel is under the
+  // editor, over the terminal. The colours of the panel at 4.5:1, the bar of the line that runs next at 3:1.
+  async debuga() {
+    const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
+    const boxes = () => page.run(`JSON.stringify(Object.fromEntries(["files", "ed", "dbg", "term", "dbg-steps"].map((id) => [id, document.getElementById(id).getBoundingClientRect()])))`).then(JSON.parse);
+    const band = () => page.run(`getComputedStyle(document.querySelector("header")).backgroundColor`);
+    try {
+      await page.run(`setLook("a")`);
+      await setCode(page, "#!/bin/bash\n# Count to three\ntotal=0\nfor n in 1 2 3; do\n  total=$((total + n))\ndone\necho \"total=$total\"\n");
+      await click(page, "debug");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 3`, 30000);
+      await click(page, "dbg-next");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4`, 15000);
+      for (const [w, h] of [[1440, 900], [1200, 900], [1100, 800], [900, 800]]) {
+        await page.size(w, h);
+        await page.wait(`document.documentElement.clientWidth === ${w} && innerHeight === ${h}`);
+        await page.run(painted);
+        const b = await boxes(), p = b.dbg, e = b.ed, k = b["dbg-steps"], all = JSON.stringify(b);
+        assert(p.top >= e.bottom - 2 && p.left >= b.files.right - 0.5 && p.left < e.right, `at ${w} px the debugger is not under the editor: ` + all);
+        assert(await page.run("document.documentElement.scrollWidth <= innerWidth"), `at ${w} px the page is wider than the window`);
+        if (w >= 1100) {
+          assert(p.right <= b.term.left, `at ${w} px the debugger is not beside the terminal: ` + all);
+          // the keys on the tile's top border (on one line at 1440 px; narrower, the second line is inside the tile,
+          // above its first heading)
+          const head = await page.run(`document.querySelector("#dbg h3:nth-of-type(2)").getBoundingClientRect().top`);
+          assert(k.top < p.top && k.top + 21 > p.top && k.left >= p.left && k.right <= p.right && k.bottom <= head && (w < 1440 || k.height < 30), `at ${w} px the step keys are not on the tile's top border: ${all} heading ${head}`);
+          for (const id of ["dbg-back", "dbg-into", "dbg-next", "dbg-cont"]) assert(await onTop(page, id), `at ${w} px ${id} is covered`);
+          assert((await page.run(`document.getElementById("dbg-bar").textContent`)) === "DEBUG · script.sh line 4", "the bar does not say where: " + await page.run(`document.getElementById("dbg-bar").textContent`));
+          assert((await band()) === "rgb(242, 179, 61)", "the bar does not take the focus colour during the session: " + await band());
+        } else assert(p.bottom <= b.term.top + 2, `at ${w} px the debugger is not over the terminal: ` + all);
+        if (w === 1440 || w === 1100) await page.shot(shots + `debug-a-${w}.png`);
+      }
+      await page.size(1440, 900);
+      await page.wait(`document.documentElement.clientWidth === 1440`);
+      for (const sel of ["#dbg-at", "#dbg-cmd", ".inspect h3:nth-of-type(2)", "#dbg-vars tr.new th", "#dbg-vars tr.new td", "#dbg-status .say", ".inspect .all", "#lines .ln.pc", "#dbg-cont", "#dbg-next", "#dbg-bar", "#state", "#debug", "#run"]) {
+        const r = await page.run(ratioOf(sel));
+        assert(r >= 4.5, `${sel} is ${r.toFixed(2)}:1 in look A`);
+      }
+      const bar = await page.run(barRatio);
+      assert(bar >= 3, `the bar of the line that runs next is ${bar.toFixed(2)}:1 on the editor in look A`);
+      // the keyboard on a step key: the debugger's tile and caption take the focus colour, not the editor's
+      await page.run(`document.getElementById("dbg-next").focus()`);
+      const focus = await page.run(`[getComputedStyle(document.getElementById("dbg")).borderTopColor, getComputedStyle(document.querySelector(".editor-pane")).borderTopColor, getComputedStyle(document.getElementById("dbg-steps"), "::before").color].join(" / ")`);
+      assert(focus === "rgb(242, 179, 61) / rgb(43, 90, 102) / rgb(242, 179, 61)", "the tile with the keyboard is not the debugger's: " + focus);
+      await click(page, "debug");      // Stop debugging
+      await dbgWait(page, `T.dbg().state === "ended"`, 15000);
+      assert((await band()) === "rgb(19, 55, 64)" && (await page.run(`document.getElementById("dbg-bar").hidden`)), "the bar keeps the session's colour or words after the end: " + await band());
+      // after the end the editor's tools are back on its bottom border, apart from Back and Forward
+      const [tools, keys] = JSON.parse(await page.run(`JSON.stringify([document.querySelector(".tools").getBoundingClientRect(), document.getElementById("dbg-steps").getBoundingClientRect()])`));
+      assert(tools.bottom <= keys.top || keys.right <= tools.left, "the editor's tools and the step keys overlap after the end: " + JSON.stringify([tools, keys]));
+      await click(page, "help-btn");
+      await page.run(`document.getElementById("help-debug").scrollIntoView()`);
+      await page.shot(shots + "help-debug-a.png");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // a phone, in both looks, with taps only: Debug, a step, the variables in the panel, Stop debugging, Close debugger.
+  // Nothing wider than the screen, every key a finger's size, the panel a card between the editor and the terminal.
+  async debugphone() {
+    const s = await site(), page = await openPage("about:blank", { width: 390, height: 844 });
+    const boxes = () => page.run(`JSON.stringify(Object.fromEntries(["ed", "dbg", "term", "dbg-vars"].map((id) => [id, document.getElementById(id).getBoundingClientRect()])))`).then(JSON.parse);
+    try {
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await page.size(390, 844, true);
+      await page.send("Page.navigate", { url: s.url });
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒') && T.dbg().installed", 90000);
+      await setCode(page, "#!/bin/bash\n# Count to three\ntotal=0\nfor n in 1 2 3; do\n  total=$((total + n))\ndone\necho \"total=$total\"\n");
+      for (const look of ["b", "a"]) {
+        // A's fonts change the band's widths: a tap is aimed once they are in
+        if (look === "a") { await page.run(`setLook("a")`); await page.wait(`[...document.fonts].some((f) => f.family.includes("Martian Mono") && f.status === "loaded")`, 10000); await page.run(painted); }
+        await tap(page, "debug");
+        await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 3`, 30000);
+        await tap(page, "dbg-next");
+        await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4`, 15000);
+        assert(await page.run("document.documentElement.scrollWidth <= innerWidth"), `${look}: wider than the screen`);
+        for (const id of ["dbg-back", "dbg-fwd", "dbg-into", "dbg-next", "dbg-out", "dbg-cont", "debug"]) {
+          const h = await page.run(`document.getElementById(${JSON.stringify(id)}).getBoundingClientRect().height`);
+          assert(h >= 42, `${look}: ${id} is too small to touch: ${h} px`);
+        }
+        let b = await boxes();
+        assert(b.dbg.top >= b.ed.bottom - 2 && b.dbg.bottom <= b.term.top + 2 && b.dbg.width >= 360 && b.dbg.height <= 0.45 * 844 && b.ed.height >= 60, `${look}: the panel is not a card between the editor and the terminal: ` + JSON.stringify(b));
+        // the variables: the panel scrolls inside, the page does not
+        await page.run(`(() => { const d = document.getElementById("dbg"); d.scrollTop += document.getElementById("dbg-vars").getBoundingClientRect().top - d.getBoundingClientRect().top - 30; })()`);
+        b = await boxes();
+        assert(b["dbg-vars"].top >= b.dbg.top && b["dbg-vars"].top < b.dbg.bottom - 40 && (await page.run("document.documentElement.scrollTop")) === 0, `${look}: the variables cannot be scrolled into the panel: ` + JSON.stringify(b));
+        await page.run(painted);
+        await page.shot(shots + `debug-phone-${look}.png`);
+        await tap(page, "debug");      // Stop debugging
+        await dbgWait(page, `T.dbg().state === "ended"`, 15000);
+        await tap(page, "debug");      // Close debugger
+        await dbgWait(page, `T.dbg().state === "off"`, 5000);
+      }
+      await tap(page, "help-btn");
+      await page.wait(`document.getElementById("help").open`);
+      await page.run(`document.getElementById("help-debug").scrollIntoView()`);
+      await page.shot(shots + "help-debug-phone.png");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+};
+// a finger on the middle of an element (touch emulation on): what is there gets the tap, as on a phone
+const tap = async (page, id) => {
+  const p = JSON.parse(await page.run(`(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); })()`));
+  await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [p] });
+  await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 };
 const dbgView = (page) => page.run("JSON.stringify(T.dbg())").then(JSON.parse);
 // a key pressed and let go, as the keyboard does it; text: what it types (Enter, Space activate a button)

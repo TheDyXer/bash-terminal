@@ -142,6 +142,7 @@ dialog h2:focus { outline: none; }      /* Help opens on its title (so at its to
 dialog h3 { margin: 14px 0 2px; font: 600 14px/1.3 var(--ui); }
 dialog ol { margin: 0; padding-left: 20px; }
 dialog li { margin: 4px 0; }
+dialog ul { margin: 6px 0 8px; padding-left: 20px; }      /* the debugger's keys and limits */
 dialog p { margin: 0; }
 dialog p + p { margin-top: 8px; }
 dialog code { padding: 0 4px; border-radius: 4px; background: var(--wash); font: 12.5px var(--mono); }
@@ -169,8 +170,7 @@ dialog .fine { margin-top: 10px; color: var(--muted); font-size: 13px; }
 /* ---------- the debugger (debug-page.js, inspect.js): body[data-dbg] is "on" during a session, "ended" while its
    stops can still be looked back at. The panel is a third column; the step keys take the tools' place in the tab row ---------- */
 body[data-dbg="on"] #debug kbd, body[data-dbg="ended"] #debug kbd { display: none; }      /* F8 is Continue during a session */
-.dbg-bar { display: none; }      /* look B says it in the status line and the panel */
-.phone #debug { display: none; }      /* shortcut: no room in a phone's band and no panel layout there yet; until the phone's debugger is made */
+.dbg-bar { display: none; }      /* look B says it in the status line and the panel; A's bar at the bottom says it */
 #app:has(> #dbg:not([hidden])) { grid-template-columns: 252px minmax(0, 1fr) 290px; }
 body[data-dbg="on"] .tools { display: none; }      /* refused during a session anyway (aria-disabled) */
 .steps { display: flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 4px; min-width: 0; margin-left: auto; padding-bottom: 6px; }
@@ -206,10 +206,30 @@ body[data-dbg="ended"] :is(#dbg-into, #dbg-next, #dbg-out, #dbg-cont) { display:
 .inspect .new th { box-shadow: inset 3px 0 var(--accent); }      /* changed since the stop before: weight and a bar, never red or yellow */
 .inspect .all { display: flex; align-items: center; gap: 8px; margin: 8px 14px 0; color: var(--muted); font-size: 13px; cursor: pointer; }
 .inspect .all input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-@media (max-width: 1000px) {
+/* the editor keeps 60 characters of code (8.1 px each, with a scrollbar): narrower columns beside it up to 1199 px,
+   and under 1100 px the panel goes under the editor, over the terminal, as on a phone */
+@media (max-width: 1199px) {
   #app:has(> #dbg:not([hidden])) { grid-template-columns: 200px minmax(0, 1fr) 250px; }
   #app:has(> #dbg:not([hidden])) #files .head { flex-wrap: wrap; }      /* New folder under New file in 200 px */
 }
+@media (max-width: 1099px) {
+  /* the terminal smaller than without a session (unless its bar was dragged), so code and variables both have room */
+  #app:has(> #dbg:not([hidden])) { grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto 7px var(--bottom, 30%); row-gap: 0; }
+  #app:has(> #dbg:not([hidden])) .work { display: contents; }
+  #app:has(> #dbg:not([hidden])) #files { grid-row: 1 / 5; }
+  #app:has(> #dbg:not([hidden])) .editor-pane { grid-row: 1; overflow: hidden; border: 1px solid var(--rule); border-radius: 12px 12px 0 0; background: var(--paper); }
+  #app:has(> #dbg:not([hidden])) .split { grid-row: 3; }
+  #app:has(> #dbg:not([hidden])) .bottom { grid-row: 4; border-radius: 0 0 12px 12px; overflow: hidden; }
+  #dbg { grid-row: 2; max-height: 30vh; border-width: 0 1px; border-radius: 0; }      /* scrolls inside */
+}
+/* phones: Debug in the band (the keys wrap to a second row when they do not fit), the step keys rows of a finger's size */
+.phone .band { align-items: flex-start; }
+.phone .go { flex: 1 1 0; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+.phone #app:has(> #dbg:not([hidden])) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto 15px var(--bottom, 22%); }
+.phone #dbg { grid-column: 1; max-height: 26dvh; }      /* the files drawer holds column 1 too: placed by hand */
+.phone .steps { flex: 1 1 100%; margin: 0; padding: 4px 0; }
+.phone .steps :is(.text, .key) { flex: 1 1 auto; justify-content: center; min-height: 42px; }
+.phone .steps kbd { display: none; }
 @media (forced-colors: active) {
   #pc, .ln.pc { outline: 2px solid Highlight; outline-offset: -2px; }      /* backgrounds are dropped there; the dot is a border, kept */
   .inspect .new th { border-left: 3px solid Highlight; }
@@ -376,6 +396,43 @@ html.phone #files .row { min-height: 40px; }      /* a finger's row, in both loo
   [data-look="a"]:not(.phone) #term { padding: 18px 6px 10px 14px; }
 }
 
+/* ---------- the debugger in look A ---------- */
+[data-look="a"] .inspect :not(.el) > th { color: var(--c-kw); }      /* B's --band is A's dark bar */
+[data-look="a"] .inspect h3 { letter-spacing: 0; text-transform: lowercase; }
+@media (min-width: 1100px) {
+  /* a tile under the editor, 214 px high as in the picture of the design; the variables first. The middle column a little wider than the
+     terminal's, so the step keys take one line on the border at 1440 px */
+  [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) { grid-template-columns: 244px minmax(0, 1.2fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 214px; row-gap: 24px; }
+  [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) :is(#files, .bottom) { grid-row: 1 / 3; }
+  [data-look="a"]:not(.phone) #app:has(> #dbg:not([hidden])) #files .head { flex-wrap: nowrap; }      /* A's caption line, not B's narrow wrap */
+  [data-look="a"]:not(.phone) #dbg { grid-area: 2 / 2; display: flex; flex-direction: column; }
+  [data-look="a"]:not(.phone) #dbg > * { flex: none; }      /* the tile scrolls; its parts are not squeezed */
+  [data-look="a"]:not(.phone) #dbg > :is(h3:nth-of-type(2), table, .all) { order: -1; }
+  /* its caption and step keys on its top border. They are the editor tile's in the markup (beside the tabs in B), so
+     they hang from its bottom edge: 24 px of gap, then the tile's border, which they straddle as the captions do.
+     The 24 px keep them off the editor's tools on its bottom border (both show after the end). Narrower than 1440 px
+     their second line is inside the tile, which makes room for it */
+  [data-look="a"]:not(.phone) .steps { position: absolute; z-index: 3; top: calc(100% + 15px); left: 14px; right: 14px; gap: 4px 6px; margin: 0; padding: 0; }
+  [data-look="a"]:not(.phone) .steps::before { content: "debugger"; content: "debugger" / ""; margin-right: auto; padding: 0 8px; background: var(--wash); color: var(--muted); }
+  [data-look="a"]:not(.phone) .steps :is(.text, .key) { height: 21px; padding: 0 8px; border: 1px solid var(--edge); background: var(--paper); color: var(--ink); font: inherit; line-height: 19px; text-transform: lowercase; }
+  [data-look="a"]:not(.phone) .steps .key { border-color: var(--ok); color: var(--ok); }
+  [data-look="a"]:not(.phone) .steps :is(.text, .key):hover:not([aria-disabled="true"]) { background: var(--soft); }
+  [data-look="a"]:not(.phone) .steps kbd { margin-left: 6px; color: var(--muted); font: inherit; }
+  /* the keyboard on a step key: the debugger's tile has it, not the editor's */
+  [data-look="a"]:not(.phone) #app:has(#dbg-steps:focus-within, #dbg:focus-within) #dbg { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  [data-look="a"]:not(.phone) #app:has(#dbg-steps:focus-within, #dbg:focus-within) #dbg-steps::before { color: var(--accent); }
+  [data-look="a"]:not(.phone) .editor-pane:has(#dbg-steps:focus-within) { border-color: var(--rule); box-shadow: none; }
+  [data-look="a"]:not(.phone) .editor-pane:has(#dbg-steps:focus-within) .tab.on { color: var(--ink); }
+  /* the bar while a session runs: the focus colour, and where the script is */
+  [data-look="a"]:not(.phone) .dbg-bar { display: block; flex: none; max-width: 40%; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--on-accent); }
+  [data-look="a"]:not(.phone) [data-dbg="on"] .band { background: var(--accent); }
+  [data-look="a"]:not(.phone) [data-dbg="on"] .band :is(.state, .btn, kbd, .distros button) { color: var(--on-accent); }
+  [data-look="a"]:not(.phone) [data-dbg="on"] .distros button[aria-pressed="true"] { background: var(--on-accent); color: var(--accent); }
+  [data-look="a"]:not(.phone) [data-dbg="on"] .band .btn:hover { background: color-mix(in oklab, var(--on-accent) 14%, var(--accent)); }
+  [data-look="a"]:not(.phone) [data-dbg="on"] .band :focus-visible { outline-color: var(--on-accent); }
+}
+@media (min-width: 1100px) and (max-width: 1439px) { [data-look="a"]:not(.phone) #dbg { padding-top: 26px; } }      /* the keys' second line */
+
 /* ---------- forced colours (a contrast theme of the system): what a box-shadow, a background or a colour alone said
    gets a line in the system's colours, in both looks ---------- */
 @media (forced-colors: active) {
@@ -390,4 +447,6 @@ html.phone #files .row { min-height: 40px; }      /* a finger's row, in both loo
   [data-look="a"] #files { --tree-line: CanvasText; }
   [data-look="a"] #files .row::after { forced-color-adjust: none; }      /* its lines are gradients */
   [data-look="a"]:not(.phone) :is(#files, .editor-pane, .bottom):focus-within { outline: 2px solid Highlight; }
+  [data-look="a"]:not(.phone) #app:has(#dbg-steps:focus-within, #dbg:focus-within) #dbg { outline: 2px solid Highlight; }
+  [data-look="a"]:not(.phone) .editor-pane:has(#dbg-steps:focus-within) { outline: 0; }
 }

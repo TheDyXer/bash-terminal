@@ -34,6 +34,10 @@ node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 | `src/theme.css`, `src/style.css` | The colours and fonts of both looks; the arrangement of both looks and of phones |
 | `src/fonts.css`, `src/fonts-a.css`, `src/fonts/` | The site's own fonts and their licences; A's are fetched only when A is chosen |
 | `src/vm.js` | Boots the kernel in a worker, with the relay as its network |
+| `src/debug-cmd.sh`, `src/debug-hook.sh` | The Linux side of the debugger: the `debug` command, and the DEBUG trap bash loads through `BASH_ENV` |
+| `src/debugger.js` | The page's channel to them: the events of a session, the replies, reading a stop's variables, Stop |
+| `src/dump.js`, `src/steps.js` | The debugger's rules, pure functions: reading `declare -p`, which stop to show, look-back, breakpoints |
+| `src/debug-page.js`, `src/inspect.js` | The debugger in the page: Debug and the step keys, the gutter's breakpoints, the panel |
 | `src/examples.js` | The Examples list; `tests/shell.test.mjs` runs each one |
 | `src/sw.js` | Keeps the downloads (the image in 256 KiB chunks), so a second visit works offline |
 | `proxy/server.mjs` | The terminal's internet: a Wisp relay (wisp-js) and its limits. Read its first lines before changing it |
@@ -46,6 +50,17 @@ looks at the folder and takes over what the terminal changed. Run writes what is
 `bash NAME` into the visitor's own shell, after checking in `/proc/PID/stat` that the shell has the terminal (no
 program is in the foreground). `bash -n` marks the line bash cannot read.
 
+## How Debug works
+
+Debug saves like Run and types `debug NAME` into the terminal. `debug` (written into the Linux by the page at boot)
+runs the script with bash and `BASH_ENV` pointing at a hook that sets a DEBUG trap. Before each command the trap
+decides whether to stop; at a stop it writes the variables into a file and one line into a named pipe, and waits. A
+process of the page reads those lines and writes the answer (step, next line, step out, continue with the
+breakpoints, or let go) into a pipe of the stopped process. Everything that comes from the script (names, values,
+commands, paths) reaches the page as text, and a file opens in the editor only through `okPath`. The real bash runs
+the script, so the output, the exit code and the files are the ones Run gives; `tests/debugger.test.mjs` compares
+them for every fixture. Help lists where a script can tell the difference.
+
 ## The relay
 
 A browser cannot open TCP connections, so the Linux sends them over one WebSocket to `/wisp/`. The relay runs on the
@@ -57,7 +72,7 @@ Linux has no internet.
 
 ## Not built (on purpose, so far)
 
-A debugger (step, breakpoints, variables: bash's DEBUG trap), other distros than Debian, an image of our own with
+Other distros than Debian, an image of our own with
 nano, man pages and shellcheck preinstalled (today: `sudo apt install`), a disk that survives a reload (only the text
 files of `~/project` do), autocomplete, a formatter (shfmt), colours for here-documents, a project per browser tab
 (a second tab's changes are not kept).

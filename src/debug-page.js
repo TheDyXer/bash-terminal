@@ -24,7 +24,7 @@ const disable = (el, yes) => (yes ? el.setAttribute("aria-disabled", "true") : e
  *         text(path) -> string | undefined, state() -> bash.v2's object (bps is kept in it), save() }
  *  -> { start(vm), on() -> a session runs, view() -> what T.dbg() gives, follow(from, to | null), prune(), ran(), end() -> Promise } */
 export function createDebug(app) {
-  let dbg = null, broken = false, installed = false, begin, files = null, setting = null, auto = 0;
+  let dbg = null, installed = false, begin, files = null, setting = null, auto = 0;
   const linux = new Promise((ok) => (begin = ok));      // the vm, once start(vm) has run: a Debug pressed before waits for it
   /** The two files into the Linux and the channel up. Shared while it runs; after a failure the next Debug tries again. */
   function setup() {
@@ -33,14 +33,13 @@ export function createDebug(app) {
       files ??= await Promise.all(["debug-hook.sh", "debug-cmd.sh"].map((f) => fetch(new URL(f, import.meta.url)).then((r) => { if (!r.ok) throw new Error(f + ": " + r.status); return r.text(); })));
       dbg ??= new Debugger(vm, { hook: files[0], cmd: files[1] }, { start: onStart, stop: onStop, end: onEnd, lost: channelLost });
       await dbg.ensure();
-      installed = true; broken = false; draw();
-    })().catch((e) => { broken = true; draw(); throw e; }).finally(() => { setting = null; }));
+      installed = true; draw();
+    })().finally(() => { setting = null; }));
   }
   setup().catch(() => {});      // at boot: said when Debug is pressed
   // the channel ended (killed, or the Linux ends it at once): put back by itself once per Debug, then Debug tries again
   function channelLost() {
-    if (!auto++) return void dbg.install().catch(() => { broken = true; draw(); });
-    broken = true; draw();
+    if (!auto++) return void dbg.install().catch(() => {});      // said when Debug is pressed
     app.say(NO_START, "err");
   }
   let s = null;             // the session in the panel (running, or ended and still looked at)
@@ -285,7 +284,7 @@ export function createDebug(app) {
     const b = $("debug"), live = on();
     b.firstChild.textContent = !s ? "Debug" : live ? "Stop debugging" : "Close debugger";
     if (!s) b.setAttribute("aria-keyshortcuts", "F8"); else b.removeAttribute("aria-keyshortcuts");      // F8 is Continue during a session
-    disable(b, broken || (live && s.stopping));      // a click then tries the set-up again, or Stop is at work
+    disable(b, live && s.stopping);      // Stop is at work. After a failed set-up it acts: it tries again (the status line says so)
     $("dbg-steps").hidden = !s;
     const at = !!(live && s.shown && !s.stopping);
     for (const id of ["dbg-into", "dbg-next", "dbg-cont"]) disable($(id), !at);
