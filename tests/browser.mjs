@@ -1744,8 +1744,8 @@ const SCENARIOS = {
           return !!r && r.height > 0 && r.top >= d.top && r.bottom <= d.bottom && p.textContent; })()`);
         assert(/terminal/i.test(await where()), `${look}: nothing in the panel says where the terminal went`);
         const line = JSON.parse(await page.run(`JSON.stringify((() => { const p = document.getElementById("dbg-hidden"), cs = getComputedStyle(p);
-          return { text: p.textContent, whole: p.scrollWidth <= p.clientWidth, lines: Math.round(p.clientHeight / parseFloat(cs.lineHeight)), room: p.offsetHeight + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom) }; })())`));
-        assert(line.whole && line.lines === 1 && line.room <= 30 && /close/i.test(line.text) && /upright/i.test(line.text), `${look}: the line about the terminal is not one short line that says how it comes back: ` + JSON.stringify(line));
+          return { text: p.textContent, inset: p.getBoundingClientRect().left - document.getElementById("dbg").getBoundingClientRect().left, whole: p.scrollWidth <= p.clientWidth, lines: Math.round(p.clientHeight / parseFloat(cs.lineHeight)), room: p.offsetHeight + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom) }; })())`));
+        assert(line.inset >= 10 && line.whole && line.lines === 1 && line.room <= 30 && /close/i.test(line.text) && /upright/i.test(line.text), `${look}: the line about the terminal is not one short line that says how it comes back: ` + JSON.stringify(line));
         await tap(page, "dbg-next");
         await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4`, 15000);
         await page.run(painted);
