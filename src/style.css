@@ -20,8 +20,23 @@ kbd { margin-left: 6px; font: 500 11px var(--mono); }
 .distros button { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border: 0; border-radius: 999px; background: none; color: rgba(255, 255, 255, .82); font-weight: 500; }
 .distros button[aria-pressed="true"] { background: #FFFFFF; color: var(--ink); font-weight: 600; }
 .distros button:disabled { cursor: default; }
-.distros i { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+.distros i { width: 10px; height: 10px; border-radius: 50%; background: var(--dot); }      /* each distro's own (theme.css) */
+.distros [aria-busy="true"] i { animation: pulse .6s ease-in-out infinite alternate; }      /* starting */
 .distros small { font: 400 11.5px var(--mono); opacity: .7; }
+/* the distro picker: the five buttons where they fit beside the status, else one menu that shows the running distro */
+.distros select { display: none; padding: 5px 12px; border: 0; border-radius: 999px; background: #FFFFFF; color: var(--ink); font-weight: 600; }
+.distros select:disabled { cursor: progress; }
+.distros option { background: var(--paper); color: var(--ink); }
+/* under 1440 px the status keeps room for its longest message: the buttons without the package manager (their title says it), closer together */
+@media (max-width: 1439px) {
+  .distros small { display: none; }
+  .band { gap: 14px; }
+  .distros button { padding: 6px 11px; }
+}
+@media (max-width: 1199px) {
+  .distros button { display: none; }
+  .distros select { display: block; }
+}
 /* the status line: as wide as its text, at most the free width, at most two lines (then cut); the whole text is in its title */
 .state { flex: 0 1 auto; min-width: 0; margin: 0 auto 0 0; padding: 5px 12px; border-radius: 14px; overflow: hidden; color: rgba(255, 255, 255, .88);
   font: 13px/1.4 var(--ui); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
@@ -157,7 +172,7 @@ dialog .fine { margin-top: 10px; color: var(--muted); font-size: 13px; }
 #settings label { display: flex; align-items: center; gap: 10px; padding: 6px 0; cursor: pointer; }
 #settings input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 #ask form { display: flex; gap: 8px; align-items: center; }
-@media (prefers-reduced-motion: reduce) { .chip[data-kind="boot"]::before { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .chip[data-kind="boot"]::before, .distros [aria-busy="true"] i { animation: none; } }
 @media (max-width: 1000px) {
   .tabbar { flex-wrap: wrap; }      /* the buttons go under the file tabs before they push them out */
   /* the status on a row of its own under the band's keys: beside them two lines hold only the short messages */
@@ -174,6 +189,8 @@ html.phone, .phone body { overflow: hidden; overscroll-behavior: none; }
 .phone .band { height: auto; flex-wrap: wrap; gap: 6px; padding: 6px 8px; }
 .phone .mark, .phone .btn kbd, .phone .distros small { display: none; }
 .phone .distros button { padding: 6px 10px; }
+.phone .distros { flex: 1 1 0; min-width: 0; padding: 0; background: none; }      /* the menu shares the row with the keys: what they leave, never a row of its own */
+.phone .distros select { min-width: 0; max-width: 100%; min-height: 42px; padding: 0 6px 0 12px; }
 .phone .go { gap: 6px; margin-left: auto; }
 .phone .btn { min-height: 42px; padding: 0 10px; }
 .phone .state { order: 5; flex: 1 1 100%; min-height: calc(2.8em + 10px); }
@@ -238,7 +255,9 @@ html.phone #files .row { min-height: 40px; }      /* a finger's row, in both loo
 [data-look="a"] .distros button::before { counter-increment: distro; content: counter(distro) ":"; content: counter(distro) ":" / ""; }
 [data-look="a"] .distros button[aria-pressed="true"] { background: var(--ink); color: var(--wash); }
 [data-look="a"] .distros button[aria-pressed="true"]::after { content: "*"; content: "*" / ""; }
+[data-look="a"] .distros button[aria-busy="true"]::after { content: "…"; content: "…" / ""; }      /* starting */
 [data-look="a"] .distros i, [data-look="a"] .distros small { display: none; }
+[data-look="a"] .distros select { height: 30px; padding: 0 8px; background: var(--ink); color: var(--wash); font: 600 11px/30px var(--disp); }
 [data-look="a"] .state { color: var(--muted); }
 [data-look="a"] .state[data-kind="err"] { color: var(--on-accent); }
 [data-look="a"] .state[data-kind="err"]::before { background: var(--on-accent); color: var(--red); }

@@ -212,3 +212,13 @@ test("Run clears a half-typed line, and goes back to ~/project when the shell is
   assert.ok(!seen.includes("half-typed\r\n") && !/half-typedcd/.test(seen), "the half-typed line was run or glued to the command:\n" + seen);
   await assert.rejects(shell.run("-c"), /not a file name/);
 });
+
+test("busy: true while a program has the terminal", async () => {
+  assert.equal(await shell.busy(), false);
+  await pty.write("sleep 30\n");
+  await sleep(500);
+  assert.equal(await shell.busy(), true);
+  await pty.write("\x03");
+  await sleep(500);
+  assert.equal(await shell.busy(), false);
+});

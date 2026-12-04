@@ -23,7 +23,7 @@
 <header class="band">
   <h1 class="mark">bash<span aria-hidden="true">.</span><span class="sr"> scripts and a Linux terminal</span></h1>
   <div class="distros" id="distros" role="group" aria-label="Linux distro">
-    <button aria-pressed="true" disabled><i></i>Debian <small>apt</small></button>
+    <select id="distro" aria-label="Linux distro" disabled></select>
   </div>
   <p class="state" id="state" role="status" aria-live="polite" data-kind="wait">Linux is starting…</p>
   <div class="go">
@@ -114,7 +114,7 @@
   <p id="ask-text"></p>
   <form method="dialog">
     <button class="key stop" id="ask-yes" value="yes"></button>
-    <button class="text" value="" autofocus>Cancel</button>
+    <button class="text" id="ask-no" value="" autofocus>Cancel</button>
   </form>
 </dialog>
 <noscript><p style="padding:16px">This page runs bash in the browser, so it needs JavaScript.</p></noscript>
