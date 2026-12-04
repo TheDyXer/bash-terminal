@@ -1340,6 +1340,15 @@ const SCENARIOS = {
       await waits("F4, ArrowDown, Escape");
       await key("Escape", 27);
       assert((await menu()) === "debian" && !(await state(page)).startsWith("Press Enter"), `Escape on the closed menu did not put Debian back: ${await menu()}, "${await state(page)}"`);
+      // (d) a keyboard wait, then a press of the mouse and a pick of the distro that runs: the wait ends, nothing starts
+      const mouse = async () => { const r = JSON.parse(await page.run(`JSON.stringify(document.getElementById("distro").getBoundingClientRect())`));
+        for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: r.left + r.width / 2, y: r.top + r.height / 2, button: "left", clickCount: 1 }); await sleep(150); };
+      await key("ArrowDown", 40);
+      assert((await state(page)) === "Press Enter to start Ubuntu, or Escape to stay on Debian", "after ArrowDown the status line says: " + await state(page));
+      await mouse(); await key("ArrowUp", 38); await key("Enter", 13);
+      await page.wait(`T.looks >= ${(await page.run("T.looks")) + 1}`, 8000);
+      assert((await page.run("started.length")) === 0 && (await menu()) === "debian", `a press of the mouse and a pick of Debian started a distro (${await page.run("started.join()")}) or the menu shows ${await menu()}`);
+      assert(!(await state(page)).startsWith("Press Enter"), "after a press of the mouse and a pick of Debian, which runs, the status line still says: " + await state(page));
       // (b) Alt+ArrowDown opens it, Enter closes it: the wait line; Enter on the closed menu starts Ubuntu
       await key("ArrowDown", 40, 1); await key("ArrowDown", 40); await key("Enter", 13);
       await waits("Alt+ArrowDown, ArrowDown, Enter");
@@ -1348,11 +1357,17 @@ const SCENARIOS = {
       // (c) a press of the mouse opens it: ArrowDown, Enter there starts Ubuntu at once
       await pickD(page, "debian"); await runs(page, "debian");
       await page.run("started.length = 0");
-      const r = JSON.parse(await page.run(`JSON.stringify(document.getElementById("distro").getBoundingClientRect())`));
-      for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: r.left + r.width / 2, y: r.top + r.height / 2, button: "left", clickCount: 1 });
-      await sleep(150); await key("ArrowDown", 40); await key("Enter", 13);
+      await mouse(); await key("ArrowDown", 40); await key("Enter", 13);
       await page.wait(`started.includes("ubuntu")`, 3000).catch(async () => { throw new Error(`a press of the mouse, ArrowDown, Enter did not start Ubuntu at once: "${await state(page)}"`); });
       await runs(page, "ubuntu");
+      // (e) a touch on the menu, then the change a phone's own picker gives: Fedora starts at once
+      await page.run("started.length = 0");
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      const m = JSON.parse(await page.run(`JSON.stringify(document.getElementById("distro").getBoundingClientRect())`)), at = { x: m.left + m.width / 2, y: m.top + m.height / 2 };
+      await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] }); await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await page.run(`(() => { const m = document.getElementById("distro"); m.value = "fedora"; m.dispatchEvent(new Event("change")); })()`);
+      await page.wait(`started.includes("fedora")`, 3000).catch(async () => { throw new Error(`a touch on the menu and a change did not start Fedora at once: "${await state(page)}"`); });
+      await runs(page, "fedora");
       clean(page);
     } finally { await page.close(); s.close(); }
   },

@@ -738,7 +738,7 @@ $("distro").addEventListener("keydown", (e) => {
 $("distro").addEventListener("change", (e) => {
   const atOnce = pressed;
   pressed = false;
-  if (atOnce) return switchTo(e.target.value);
+  if (atOnce) { unwait(); return switchTo(e.target.value); }      // a keyboard wait ends first: the pick may start nothing
   if (e.target.value === chosen) return unwait();      // back on the one that runs: nothing to wait for
   if (!note.startsWith(WAITS)) covered = [note, noteKind];
   say(`${WAITS} ${DISTROS.find((d) => d.id === e.target.value).name}, or Escape to stay on ${DISTROS.find((d) => d.id === chosen).name}`);
