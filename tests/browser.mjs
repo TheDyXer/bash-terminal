@@ -40,6 +40,25 @@ const example = async (page, id) => { await page.run(`(() => { const s = documen
 const CLOUDFLARE = /cloudflareinsights\.com|Executing inline script/;
 const clean = (page) => { const bad = page.logs.filter((l) => /EXCEPTION|Content Security Policy|Refused to/i.test(l) && !/\/u\/m\.js/.test(l) && !(LIVE && CLOUDFLARE.test(l))); assert(!bad.length, "the page logged:\n" + bad.join("\n")); };
 
+// how many lines a long status takes (two at most, then it is cut); negative when they do not fit in the band
+const statusLines = `(() => { const s = document.getElementById("state"), was = s.textContent; s.textContent = "a long line of status ".repeat(40); const cs = getComputedStyle(s);
+  const n = Math.round((s.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)) / parseFloat(cs.lineHeight));
+  const b = s.closest("header").getBoundingClientRect(), r = s.getBoundingClientRect(); s.textContent = was; return r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5 ? n : -n; })()`;
+// the lowest contrast of a program's colours in the terminal against its background: a folder of ls --color (bold, so
+// bright blue) and plain blue (xterm's own is 3.49:1 on B's terminal)
+async function termRatio(page) {
+  await type(page, "mkdir -p blue.d; clear; ls --color=always -d blue.d; printf '\\033[34mplain.blue\\033[0m\\n'\r");
+  await page.wait(`[...document.querySelectorAll(".xterm-rows span")].some((s) => s.textContent === "plain.blue")`, 10000);
+  return page.run(`(() => {
+    const lum = (rgb) => rgb.map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const bg = lum(T.term.options.theme.background.match(/[0-9a-f]{2}/gi).map((h) => parseInt(h, 16)));
+    return Math.min(...["blue.d", "plain.blue"].map((t) => {
+      const fg = lum(getComputedStyle([...document.querySelectorAll(".xterm-rows span")].find((s) => s.textContent === t)).color.match(/\\d+/g).slice(0, 3).map(Number));
+      return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+    }));
+  })()`);
+}
+
 const SCENARIOS = {
   // the first visit: the editor shows the example, Run types the command, the script talks in the terminal
   async run() {
@@ -149,6 +168,7 @@ const SCENARIOS = {
       assert(m[1] <= m[2] && m[3] <= m[4], `the page is larger than the screen: ${m}`);
       assert(m[5] >= 36 && m[6] >= 8, `the terminal is too small to use: ${m[5]} x ${m[6]}`);
       assert(m[7] >= 40, "the Run key is too small for a finger");
+      assert((await page.run(statusLines)) === 2, "a long status line does not take two lines on a phone");
       await click(page, "run"); await shows(page, "What is your name?");
       await page.shot(shots + "phone.png");
       clean(page);
@@ -581,6 +601,41 @@ const SCENARIOS = {
       assert(await page.run(`document.getElementById("theme-btn") === null`), "the light/dark button is still there");
       assert((await page.run(`T.term.options.theme.background`)).toLowerCase() === "#211a23", "the terminal does not have Debian's background");
       await page.shot(shots + "look-b.png");
+      // Run's name is Run (F9 is its shortcut, not part of its name)
+      const doc = (await page.send("DOM.getDocument", {})).result.root.nodeId;
+      const run = (await page.send("DOM.querySelector", { nodeId: doc, selector: "#run" })).result.nodeId;
+      const ax = (await page.send("Accessibility.getPartialAXTree", { nodeId: run, fetchRelatives: false })).result.nodes[0];
+      assert(ax.name.value === "Run" && (await page.run(`document.getElementById("run").getAttribute("aria-keyshortcuts")`)) === "F9", "Run's accessible name is " + JSON.stringify(ax.name.value));
+      assert((await page.run(statusLines)) === 2, "a long status line does not take two lines");
+      const ratio = await termRatio(page);
+      assert(ratio >= 4.5, "a folder's colour in the terminal is under 4.5:1: " + ratio.toFixed(2));
+      // another distro's colours reach the terminal, and back
+      await page.run(`document.documentElement.dataset.distro = "fedora"`);
+      await page.wait(`T.term.options.theme.background.toLowerCase() === "#101b2e"`, 3000).catch(() => { throw new Error("the terminal did not get Fedora's background"); });
+      await page.run(`document.documentElement.dataset.distro = "debian"`);
+      await page.wait(`T.term.options.theme.background.toLowerCase() === "#211a23"`, 3000).catch(() => { throw new Error("the terminal did not get Debian's background back"); });
+      // Latin Extended: fetched only when such a letter shows, from the site itself
+      const ext = `performance.getEntriesByType("resource").filter((r) => /latin-ext/.test(r.name))`;
+      assert((await page.run(`${ext}.length`)) === 0, "a Latin Extended file was fetched with no such letter on the page");
+      await setCode(page, "echo 'árvíztűrő tükörfúrógép'\n");
+      await page.wait(`${ext}.some((r) => /dm-mono-latin-ext-400/.test(r.name))`, 10000).catch(() => { throw new Error("ő did not bring DM Mono's Latin Extended file"); });
+      // every face, loaded by hand: loaded, and from the site itself
+      await page.run("Promise.all([...document.fonts].map((f) => f.load()))");
+      assert(await page.run(`[...document.fonts].every((f) => f.status === "loaded")`), "a face did not load: " + await page.run(`[...document.fonts].filter((f) => f.status !== "loaded").map((f) => f.family + " " + f.weight).join(", ")`));
+      for (const f of ["bricolage-grotesque-latin-800", "instrument-sans-latin-400", "instrument-sans-latin-500", "instrument-sans-latin-600", "dm-mono-latin-400", "dm-mono-latin-500"]) {
+        assert(await page.run(`performance.getEntriesByType("resource").some((r) => r.name.includes(${JSON.stringify(`/fonts/${f}-normal.woff2`)}))`), f + " was not fetched");
+      }
+      assert(await page.run(`performance.getEntriesByType("resource").every((r) => new URL(r.name).origin === location.origin)`), "something was fetched from another site");
+      // a stored look the page does not know is B; storage that throws is B, and the look still switches for the visit
+      await page.run(`localStorage.setItem("bash.look", "zz"); location.reload()`);
+      await page.wait("window.T && T.ready", 90000);
+      assert((await page.run("T.look")) === "b", "an unknown stored look did not give B");
+      await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `Object.defineProperty(window, "localStorage", { get() { throw new DOMException("no storage here", "SecurityError"); } })` });
+      await page.run("location.reload()");
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      assert((await page.run("T.look")) === "b", "with storage that throws the look is not B");
+      await page.run(`setLook("a")`);
+      assert((await page.run("T.look")) === "a", "with storage that throws the look does not switch");
       clean(page);
     } finally { await page.close(); s.close(); }
   },
@@ -620,6 +675,11 @@ const SCENARIOS = {
       await page.wait(`document.activeElement.id === "settings-btn"`, 2000).catch(async () => { throw new Error("after Escape the keyboard is not on Settings: " + await page.run("document.activeElement.id || document.activeElement.tagName")); });
       await page.shot(shots + "look-a.png");
       await type(page, "zz\r"); await shows(page, "got-zz");
+      // as in B: a long status takes two lines of the bar, a program's colours stand at 4.5:1 on the tile
+      assert((await page.run(statusLines)) === 2, "a long status line does not take two lines in the bar");
+      const ratio = await termRatio(page);
+      assert(ratio >= 4.5, "a folder's colour in the terminal is under 4.5:1 in Tiles: " + ratio.toFixed(2));
+      await type(page, "echo got-zz\r"); await shows(page, "got-zz");
       // and back to B: its background, the terminal's colours and font, the text still there
       await click(page, "settings-btn");
       await page.run(`document.querySelector('#settings input[value="b"]').click()`);
@@ -635,6 +695,19 @@ const SCENARIOS = {
       assert((await page.run("T.look")) === "a", "the choice did not survive a reload");
       await click(page, "run"); await shows(page, "bash script.sh");
       clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // a font request that never ends keeps the terminal closed for at most 3 s; under reduced motion its cursor does not blink
+  async slowfont() {
+    const s = await site(), page = await openPage("about:blank");
+    try {
+      await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+      await page.send("Fetch.enable", { patterns: [{ urlPattern: "*dm-mono-latin-400-normal.woff2*" }] });      // held, never answered
+      await page.send("Page.navigate", { url: s.url });
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 20000).catch(() => { throw new Error("the terminal did not open while a font request hung"); });
+      assert(!(await page.run(`[...document.fonts].some((f) => f.family.includes("DM Mono") && f.weight === "400" && f.status === "loaded")`)), "the font came: this run proves nothing");
+      assert((await page.run("T.term.options.cursorBlink")) === false, "the cursor blinks under reduced motion");
+      await click(page, "run"); await shows(page, "bash script.sh");
     } finally { await page.close(); s.close(); }
   },
 };

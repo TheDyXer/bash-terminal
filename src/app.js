@@ -594,7 +594,8 @@ async function startTerminal() {
   const [{ Terminal }, { FitAddon }] = await Promise.all([import(XTERM), import(XTERM_FIT)]);
   // xterm measures its cells when it opens (and again when the look changes its font): the font first
   await fontsIn();
-  term = new Terminal({ fontFamily: css("--mono"), fontWeight: "400", fontWeightBold: css("--mono-bold"), fontSize: document.documentElement.classList.contains("phone") ? 12.5 : 13.5, lineHeight: 1.15, cursorBlink: true, scrollback: 5000, theme: termTheme() });
+  term = new Terminal({ fontFamily: css("--mono"), fontWeight: "400", fontWeightBold: css("--mono-bold"), fontSize: document.documentElement.classList.contains("phone") ? 12.5 : 13.5, lineHeight: 1.15,
+    cursorBlink: !matchMedia("(prefers-reduced-motion: reduce)").matches, scrollback: 5000, minimumContrastRatio: 4.5, theme: termTheme() });      // xterm raises a colour of a program to 4.5:1 on the background
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open($("term"));

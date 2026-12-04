@@ -22,9 +22,9 @@ kbd { margin-left: 6px; font: 500 11px var(--mono); }
 .distros button:disabled { cursor: default; }
 .distros i { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
 .distros small { font: 400 11.5px var(--mono); opacity: .7; }
-/* the status line: as wide as its text, at most the free width, one line; the whole text is in its title */
-.state { flex: 0 1 auto; min-width: 0; margin: 0 auto 0 0; padding: 5px 12px; border-radius: 999px; overflow: hidden; color: rgba(255, 255, 255, .88);
-  font: 13px/1.4 var(--ui); white-space: nowrap; text-overflow: ellipsis; }
+/* the status line: as wide as its text, at most the free width, at most two lines (then cut); the whole text is in its title */
+.state { flex: 0 1 auto; min-width: 0; margin: 0 auto 0 0; padding: 5px 12px; border-radius: 14px; overflow: hidden; color: rgba(255, 255, 255, .88);
+  font: 13px/1.4 var(--ui); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .state[data-kind="err"] { background: var(--red); color: #FFFFFF; font-weight: 600; }
 .state[data-kind="err"]::before { content: "!"; content: "!" / ""; display: inline-block; width: 16px; margin-right: 7px; border-radius: 50%; background: #FFFFFF;
   color: var(--red); font-weight: 700; line-height: 16px; text-align: center; }      /* an error is said by a mark too, not by the red alone */
@@ -248,7 +248,7 @@ html.phone, .phone body { overflow: hidden; overscroll-behavior: none; }
    arrangement in A's colours). The bar is the band, moved by order: the keyboard still meets it first. */
 @media (min-width: 1100px) {
   [data-look="a"]:not(.phone) .band { order: 1; align-items: stretch; height: 30px; gap: 0; padding: 0; font: 600 11px/30px var(--disp); }
-  [data-look="a"]:not(.phone) .state { padding: 0 12px; font: 400 11px/30px var(--disp); }
+  [data-look="a"]:not(.phone) .state { align-self: center; padding: 0 12px; font: 400 11px/14px var(--disp); }      /* two lines fit the 30 px */
   [data-look="a"]:not(.phone) .go { gap: 0; }
   [data-look="a"]:not(.phone) .btn { padding: 0 12px; border: 0; font: inherit; }
   [data-look="a"]:not(.phone) .btn.run { background: none; color: var(--ok); }
@@ -296,4 +296,20 @@ html.phone, .phone body { overflow: hidden; overscroll-behavior: none; }
   [data-look="a"]:not(.phone) #files .foot { padding: 0 14px 12px; }
   [data-look="a"]:not(.phone) .editor-pane { --pad: 18px; }
   [data-look="a"]:not(.phone) #term { padding: 18px 6px 10px 14px; }
+}
+
+/* ---------- forced colours (a contrast theme of the system): what a box-shadow, a background or a colour alone said
+   gets a line in the system's colours, in both looks ---------- */
+@media (forced-colors: active) {
+  .tab.on { border-bottom: 3px solid Highlight; }
+  .ln.error { outline: 2px solid CanvasText; outline-offset: -2px; }
+  .state[data-kind="err"] { border: 1px solid CanvasText; }
+  #files [aria-current="true"] { border-left: 3px solid Highlight; }
+  .ed:has(#src:focus-visible) { outline: 2px solid Highlight; outline-offset: -2px; }
+  #files .dir::before, .chip::before, .distros i { forced-color-adjust: none; background: CanvasText; }
+  .chip[data-kind="off"]::before { background: none; box-shadow: inset 0 0 0 1.5px CanvasText; }
+  [data-look="a"] #files .dir::before { background: none; }      /* A draws the tree's corner there, in borders */
+  [data-look="a"] #files { --tree-line: CanvasText; }
+  [data-look="a"] #files .row::after { forced-color-adjust: none; }      /* its lines are gradients */
+  [data-look="a"]:not(.phone) :is(#files, .editor-pane, .bottom):focus-within { outline: 2px solid Highlight; }
 }
