@@ -247,6 +247,7 @@ body[data-dbg="ended"] :is(#dbg-into, #dbg-next, #dbg-out, #dbg-cont) { display:
 .phone .steps { flex: 1 1 100%; margin: 0; padding: 4px 0; }
 .phone .steps :is(.text, .key) { flex: 1 1 auto; justify-content: center; min-height: 42px; }
 .phone .steps kbd { display: none; }
+.phone [data-dbg="ended"] .steps :is(.text, .key) { flex: none; }      /* Back and Forward alone: their own width */
 /* a phone on its side (or a narrow, low window): under the band, the tab row and the step keys there is no room for
    the code, a panel and a terminal one over the other. The panel goes beside the editor, and the terminal is hidden
    until the debugger is closed (its stops are looked back at in the code); the panel's first line says so */
@@ -255,7 +256,7 @@ body[data-dbg="ended"] :is(#dbg-into, #dbg-next, #dbg-out, #dbg-cont) { display:
   .phone #app:has(> #dbg:not([hidden])) { grid-template-columns: minmax(0, 1fr) min(300px, 40%); grid-template-rows: minmax(0, 1fr); column-gap: 6px; }
   .phone #app:has(> #dbg:not([hidden])) :is(.split, .bottom) { display: none; }
   .phone #dbg { grid-area: 1 / 2; max-height: none; border-width: 1px; border-radius: 12px; }
-  .phone #dbg-hidden { display: block; margin-top: 14px; }
+  .phone #dbg-hidden { display: block; margin: 4px 0 0; font-size: 12px; }
 }
 @media (forced-colors: active) {
   #pc, .ln.pc { outline: 2px solid Highlight; outline-offset: -2px; }      /* backgrounds are dropped there; the dot is a border, kept */

@@ -1626,7 +1626,7 @@ const SCENARIOS = {
       await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 3`, 30000);
       await click(page, "dbg-next");
       await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4`, 15000);
-      for (const [w, h] of [[1440, 900], [1340, 900], [1280, 650], [1200, 900], [1100, 800], [900, 800]]) {
+      for (const [w, h] of [[1440, 900], [1340, 900], [1339, 900], [1280, 650], [1200, 900], [1100, 800], [900, 800]]) {
         await page.size(w, h);
         await page.wait(`document.documentElement.clientWidth === ${w} && innerHeight === ${h}`);
         await page.run(painted);
@@ -1742,7 +1742,10 @@ const SCENARIOS = {
         await page.shot(shots + `debug-side-none-${look}.png`);
         const where = () => page.run(`(() => { const p = document.getElementById("dbg-hidden"), d = document.getElementById("dbg").getBoundingClientRect(), r = p?.getBoundingClientRect();
           return !!r && r.height > 0 && r.top >= d.top && r.bottom <= d.bottom && p.textContent; })()`);
-        assert(/terminal is hidden/.test(await where()), `${look}: nothing in the panel says where the terminal went`);
+        assert(/terminal/i.test(await where()), `${look}: nothing in the panel says where the terminal went`);
+        const line = JSON.parse(await page.run(`JSON.stringify((() => { const p = document.getElementById("dbg-hidden"), cs = getComputedStyle(p);
+          return { text: p.textContent, whole: p.scrollWidth <= p.clientWidth, lines: Math.round(p.clientHeight / parseFloat(cs.lineHeight)), room: p.offsetHeight + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom) }; })())`));
+        assert(line.whole && line.lines === 1 && line.room <= 30 && /close/i.test(line.text) && /upright/i.test(line.text), `${look}: the line about the terminal is not one short line that says how it comes back: ` + JSON.stringify(line));
         await tap(page, "dbg-next");
         await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4`, 15000);
         await page.run(painted);
@@ -1762,12 +1765,44 @@ const SCENARIOS = {
         await page.run(painted);
         const after = JSON.parse(await page.run(box("#ed")));
         assert(after.height >= 100 && await where(), `${look}: after the end the editor is ${after.height} px high, or the panel no longer says where the terminal is: ` + JSON.stringify({ ed: after, term: JSON.parse(await page.run(box("#term"))) }));
+        const row = JSON.parse(await page.run(`JSON.stringify(["new-btn", "open-btn", "save-btn", "examples", "dbg-back", "dbg-fwd"].map((id) => {
+          const el = document.getElementById(id), strip = el.parentElement, was = strip.scrollLeft;
+          el.scrollIntoView({ block: "nearest", inline: "nearest" });      // as a finger scrolls its strip; the page itself must not move
+          const r = el.getBoundingClientRect(), ok = r.width > 0 && r.left >= -0.5 && r.right <= innerWidth + 0.5 && document.scrollingElement.scrollLeft === 0 && document.scrollingElement.scrollTop === 0;
+          strip.scrollLeft = was;
+          return ok && (!id.startsWith("dbg") || r.width <= 120) ? "" : id + " " + Math.round(r.left) + "-" + Math.round(r.right); }).filter(Boolean))`));
+        assert(!row.length, `${look}: after the end on its side, tools of the tab row are out of reach, or Back and Forward stretch: ` + row.join(", "));
         await page.shot(shots + `debug-side-ended-${look}.png`);
         await tap(page, "debug");      // Close debugger
         await dbgWait(page, `T.dbg().state === "off"`, 5000);
         await page.wait(`document.getElementById("term").getBoundingClientRect().height >= 40 && T.term.rows >= 3`, 5000)
           .catch(async () => { throw new Error(`${look}: the terminal is not back after Close debugger: ${await page.run(box("#term"))}, ${await page.run("T.term.rows")} rows`); });
       }
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // a note that stays until the visitor types (here from a look at the files) survives a press on Debug, as it survives Run:
+  // the starting text shows while the session starts, and the note is back once the debugger's own lines go
+  async debugnote() {
+    const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
+    const GONE = "other.sh was deleted in the terminal";
+    try {
+      await setCode(page, LOOP3);
+      await type(page, "echo x > other.sh\r");
+      await page.wait(`!!document.querySelector('#files [data-path="other.sh"]')`, 10000);
+      await page.run(`document.querySelector('#files [data-path="other.sh"]').click()`);
+      await page.wait(`document.querySelector("#tabs .tab.on")?.textContent.includes("other.sh")`, 5000);
+      await type(page, "rm other.sh\r");
+      await page.wait(`document.getElementById("state").textContent === ${JSON.stringify(GONE)}`, 10000);
+      await page.wait("T.dbg().installed", 30000);
+      await page.run(SAID.replace("window.said = []", "window.said = [document.getElementById('state').textContent]"));
+      await click(page, "debug");
+      await dbgWait(page, `T.dbg().state === "stopped"`, 30000);
+      assert((await page.run("said")).includes(STARTING), "the starting text was not shown: " + JSON.stringify(await page.run("said")));
+      await click(page, "debug");      // Stop debugging
+      await dbgWait(page, `T.dbg().state === "ended"`, 15000);
+      await page.wait(`document.getElementById("state").textContent === ${JSON.stringify(GONE)}`, 5000)
+        .catch(async () => { throw new Error("the kept note did not come back after the session: " + JSON.stringify(await page.run("said"))); });
       clean(page);
     } finally { await page.close(); s.close(); }
   },

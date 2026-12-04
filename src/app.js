@@ -50,7 +50,7 @@ const tree = createTree($("files"), { open: openPath, create: newItem, rename: r
 const under = (p, root) => p === root || p.startsWith(root + "/");      // the path is root or inside it
 const moved = (p, from, to) => (under(p, from) ? to + p.slice(from.length) : p);
 // the debugger (debug-page.js): what it needs of the page
-const debug = createDebug({ pty: () => pty, run, say, open: openPath, current: () => st.cur, text: (p) => files.get(p), state: () => st, save: saveState });
+const debug = createDebug({ pty: () => pty, run, say: sayDbg, open: openPath, current: () => st.cur, text: (p) => files.get(p), state: () => st, save: saveState });
 
 function saveState() { if (!keeps) return; try { localStorage.setItem(STATE, JSON.stringify(st)); } catch { /* storage full or off: the tabs stay as they are */ } }
 // the line is cut to the band's width: the whole text is its title too
@@ -81,7 +81,13 @@ function fail(e) { setState(shown(e && e.message || e), "err"); }
 // what bash -n says about the open script; what a look or a failed write had to say (stays until the visitor types); whether the "terminal is busy" message is up
 let problem = "", note = "", noteKind = "wait", busy = false;
 function settle() { busy = false; if (note) setState(note, noteKind); else if (problem) setState(problem, "err"); else setState(READY); }
-function say(text, kind = "wait") { note = text; noteKind = kind; settle(); }
+function say(text, kind = "wait") { covers = null; note = text; noteKind = kind; settle(); }
+// The debugger's own lines (starting, debugging, its refusals) cover a kept note instead of ending it: "" brings it back
+let covers = null;      // [text, kind] of the note under the debugger's line
+function sayDbg(text, kind = "wait") {
+  if (text) { covers ??= [note, noteKind]; note = text; noteKind = kind; } else { [note, noteKind] = covers || ["", "wait"]; covers = null; }
+  settle();
+}
 // The question opens on Cancel (autofocus). Its close event comes a task after the closing: a question asked right
 // after the last one closed would otherwise take that event as its own answer.
 let answer = null;      // the resolve of the question last asked, until its answer is known
@@ -572,6 +578,7 @@ $("src").addEventListener("input", () => {
   if (!p || ta.value === text()) return;
   files.set(p, ta.value); dirty.add(p); lines = countLines(ta.value);
   marks.delete(p);    // bash's messages no longer match this text
+  covers = null;
   if (note) { note = ""; settle(); }      // the visitor has moved on from what the last look said: the line says so at once
   paint(); followCaret(); later();
 });
@@ -602,7 +609,9 @@ function target() {
   return isFile(lastScript) ? lastScript : [...files.keys()].find((p) => isFile(p) && isScript(p)) || "";
 }
 async function run(dbg = false) {
-  if (dbg) note = "";      // Debug's "starting" (debug-page.js) is not kept: a refusal below shows instead, a typed command leaves it on screen
+  // Debug's "starting" (debug-page.js) is not kept: the note it covers is back, so a refusal below shows instead and is
+  // followed by that note, as after Run; a typed command leaves "starting" on screen
+  if (dbg && covers) { [note, noteKind] = covers; covers = null; }
   if (!shell || !pty) return setState("The Linux is not up: wait for the green dot, or reload the page if it ended", "wait");
   const name = target();
   if (!name) return setState("No script to run: give a file a name that ends in .sh", "err");

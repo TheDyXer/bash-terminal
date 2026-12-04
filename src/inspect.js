@@ -34,7 +34,7 @@ const HEAD = {
  *  status: the exit code at the end (null: stopped); stop.status is the $? before the stop's command.
  *  name(file): how a file of the stack is named. */
 export function createInspect(root, on) {
-  root.innerHTML = `<p id="dbg-hidden" class="say">The terminal is hidden while the window is this low: turn the phone upright (or make the window taller) to see it and to type.</p>
+  root.innerHTML = `<p id="dbg-hidden" class="say">Terminal: Close or turn upright</p>
 <h3 id="dbg-at" aria-live="polite"></h3><p id="dbg-cmd" class="code"></p><div id="dbg-note" class="say"></div>
 <h3>Variables</h3><table id="dbg-vars" aria-label="Variables: name and value"><tbody></tbody></table>
 <label class="all"><input type="checkbox" role="switch" id="dbg-all"> Show all variables</label>

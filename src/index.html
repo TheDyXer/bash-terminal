@@ -119,7 +119,7 @@
     <li>A script that looks at its own shell sees the debugger in it: <code>$-</code> has a T, <code>trap -p</code> and <code>declare -F</code> list the debugger's traps and functions, and <code>$PPID</code> is the debug command's. Some settings show the debugger too: <code>set -v</code> prints its lines, a <code>set -x</code> trace sent elsewhere with <code>BASH_XTRACEFD</code> has its lines in it, and with <code>set -a</code> its variables reach the programs the script starts. A <code>trap … RETURN</code> runs at the end of every function, and a <code>BASH_ENV</code> file of your own is not read.</li>
     <li>A signal that comes while the script is stopped is handled at once, so what it prints can come earlier than with Run. Two sourced files with the same name in different folders can be shown as each other after a <code>cd</code> inside one of them.</li>
     <li>Stop debugging (or Stop) cannot end everything. A program the script sets apart on purpose (<code>(setsid cmd &amp;)</code>) keeps running, as with Run. A script that kills the debug command itself cannot be stopped with the button: reload the page.</li>
-    <li>When a script is stopped, an EXIT trap of its own that takes longer than a second is cut off, and a script that has started hundreds of programs takes a few seconds to stop.</li>
+    <li>When you press Stop debugging, an EXIT trap of its own that takes longer than a second is cut off, and a script that has started hundreds of programs takes a few seconds to stop.</li>
   </ul>
   <h3>Settings</h3>
   <p>The page's look: Distro colours (the colours of the Linux that runs) or Tiles (dark, three tiles side by side on a wide screen). The choice is kept in this browser.</p>
