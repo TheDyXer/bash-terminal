@@ -29,6 +29,7 @@
   <div class="go">
     <button class="btn run" id="run" title="Save the files into the Linux and run the open script in the terminal">Run<kbd>F9</kbd></button>
     <button class="btn ghost" id="stop" title="End the program in the terminal (the same as Ctrl+C there)">Stop</button>
+    <button class="btn ghost" id="settings-btn">Settings</button>
     <button class="btn ghost" id="help-btn">Help</button>
   </div>
 </header>
@@ -93,6 +94,17 @@
   <p>The site counts visits and clicks on Run with a self-hosted <a href="https://umami.is" rel="noopener">Umami</a>: no cookies, nothing about what you write.</p>
   <p class="fine">Its sister site for C: <a href="https://cc.colombus.fun/" rel="noopener">cc.colombus.fun</a>. <a href="/licenses.html">Licenses and source code</a> of the software this page runs.</p>
   <form method="dialog"><button class="key">Close</button></form>
+</dialog>
+<dialog id="settings" aria-labelledby="settings-title">
+  <h2 id="settings-title">Settings</h2>
+  <form method="dialog">
+    <fieldset>
+      <legend>Look</legend>
+      <label><input type="radio" name="look" value="b">Distro colours</label>
+      <label><input type="radio" name="look" value="a">Tiles</label>
+    </fieldset>
+    <button class="key">Close</button>
+  </form>
 </dialog>
 <dialog id="ask" aria-labelledby="ask-text">
   <p id="ask-text"></p>

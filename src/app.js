@@ -10,7 +10,6 @@ import { XTERM, XTERM_FIT } from "./build.js";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const STATE = "bash.v2", V1 = "bash.v1";
-const LINE = 23;                 // height of one editor line in px; the CSS has the same number as --lh
 const LOOK = 2000;               // ms between two looks at ~/project
 const HELLO = '#!/bin/bash\n\necho "Hello!"\n';
 const READY = "Ready. Press Run (F9), or type in the terminal";
@@ -40,7 +39,7 @@ let folder = "";         // ~/project's id as last listed: another id means it w
 let missing = false, unreadable = false, holding = false, warned = false;
 let shell = null, pty = null, term = null;      // the Linux side, once it runs
 let marks = new Map();                           // path -> Map(line -> what bash -n said)
-let lines = 1, charW = 8, lastScript = "";
+let lines = 1, charW = 8, LINE = 23, lastScript = "";      // charW, LINE: an editor cell in px, measured (the look sets the font and --lh)
 const text = () => (typeof files.get(st.cur) === "string" ? files.get(st.cur) : "");
 const tree = createTree($("files"), { open: openPath, create: newItem, rename: renamePath, remove: removePath, fold, say: refuse });
 const under = (p, root) => p === root || p.startsWith(root + "/");      // the path is root or inside it
@@ -573,6 +572,14 @@ function hex(name) {
   probe.remove();
   return "#" + [...pixel.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((v) => v.toString(16).padStart(2, "0")).join("");
 }
+// The look's fonts are in: its style sheet (look.js links A's when A is chosen), then the faces of --mono. Never more than
+// 3 s: a font that does not come leaves the fallback font, not a page without a terminal.
+function fontsIn() {
+  const sheet = $("fonts-a");
+  const linked = !sheet || sheet.sheet ? Promise.resolve() : new Promise((ok) => { sheet.addEventListener("load", ok, { once: true }); sheet.addEventListener("error", ok, { once: true }); });
+  const faces = linked.then(() => Promise.all(["400", css("--mono-bold")].map((w) => document.fonts.load(`${w} 13.5px ${css("--mono")}`))));
+  return Promise.race([faces.catch(() => {}), new Promise((ok) => setTimeout(ok, 3000))]);
+}
 const termTheme = () => ({ background: hex("--term"), foreground: hex("--term-ink"), cursor: hex("--term-accent"), cursorAccent: hex("--term"), selectionBackground: "rgba(255, 255, 255, .25)" });
 async function openShell() {
   const mine = pty = await shell.open(term.cols, term.rows);
@@ -583,9 +590,9 @@ async function openShell() {
 }
 async function startTerminal() {
   const [{ Terminal }, { FitAddon }] = await Promise.all([import(XTERM), import(XTERM_FIT)]);
-  // xterm measures its cells once: the font must be there first (the site's own, so this is quick; it may fail offline)
-  await Promise.all(["400", "500"].map((w) => document.fonts.load(`${w} 13.5px ${css("--mono")}`))).catch(() => {});
-  term = new Terminal({ fontFamily: css("--mono"), fontWeight: "400", fontWeightBold: "500", fontSize: document.documentElement.classList.contains("phone") ? 12.5 : 13.5, lineHeight: 1.15, cursorBlink: true, scrollback: 5000, theme: termTheme() });
+  // xterm measures its cells when it opens (and again when the look changes its font): the font first
+  await fontsIn();
+  term = new Terminal({ fontFamily: css("--mono"), fontWeight: "400", fontWeightBold: css("--mono-bold"), fontSize: document.documentElement.classList.contains("phone") ? 12.5 : 13.5, lineHeight: 1.15, cursorBlink: true, scrollback: 5000, theme: termTheme() });
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open($("term"));
@@ -596,7 +603,11 @@ async function startTerminal() {
   term.onData((d) => { pty?.write(d); if (busy) settle(); });      // the visitor is dealing with the program: the message has done its job
   term.onResize(({ cols, rows }) => pty?.resize(cols, rows));
   new ResizeObserver(() => { if ($("term").clientHeight > 20) fit.fit(); }).observe($("term"));
-  new MutationObserver(() => { term.options.theme = termTheme(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-look", "data-distro"] });
+  // another look or distro: the colours at once; another look's font once it is there, then the cells are measured again
+  new MutationObserver((changes) => {
+    term.options.theme = termTheme();
+    if (changes.some((c) => c.attributeName === "data-look")) fontsIn().then(() => { term.options.fontFamily = css("--mono"); term.options.fontWeightBold = css("--mono-bold"); fit.fit(); });
+  }).observe(document.documentElement, { attributeFilter: ["data-look", "data-distro"] });
 }
 /** What the terminal shows, as text: for the tests. */
 const screen = () => { const b = term.buffer.active, out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return out.join("\n").trimEnd(); };
@@ -670,26 +681,37 @@ $("split").addEventListener("keydown", (e) => {
 
 // ---------- help, messages ----------
 $("help-btn").addEventListener("click", () => $("help").showModal());
+// Settings: a choice applies at the click; closed (Close, Escape), the keyboard is back on its button
+$("settings-btn").addEventListener("click", () => {
+  const now = $("settings").querySelector(`input[value="${document.documentElement.dataset.look}"]`);
+  now.checked = true;
+  $("settings").showModal();
+  now.focus();      // not the first radio: an arrow key there would choose the other look
+});
+$("settings").addEventListener("change", (e) => { if (e.target.name === "look") window.setLook(e.target.value); });
+$("settings").addEventListener("close", () => $("settings-btn").focus());
 $("engine").addEventListener("click", () => $("help").showModal());
 $("notice-x").addEventListener("click", () => { $("notice").hidden = true; });
 $("notice-do").addEventListener("click", () => location.reload());
 
 // ---------- start ----------
-// the width of one character of the editor; again once the site's font is there
+// the size of one character of the editor; again once the site's font is there, and when the look changes
 function measure() {
   const probe = document.createElement("span");
   probe.textContent = "0".repeat(50);
   $("hl").append(probe);
   charW = probe.getBoundingClientRect().width / 50 || 8;
   probe.remove();
+  LINE = parseFloat(getComputedStyle($("src")).lineHeight) || 23;
 }
 measure();
 document.fonts.ready.then(measure);
+new MutationObserver(() => { measure(); sayBottom(); fontsIn().then(measure); }).observe(document.documentElement, { attributeFilter: ["data-look"] });
 sayBottom();
 const loaded = loadProject().then(() => { if (st.bottom) setBottom(st.bottom); renderTabs(); loadEditor(); draw(); });
 // for tests/browser.mjs. hold(true): typed text is not written until hold(false), so a test can change a file on both sides
 window.T = {
-  screen, get term() { return term; }, get ready() { return !!pty; }, get looks() { return looks; }, get look() { return document.documentElement.dataset.look; },
+  screen, get term() { return term; }, get ready() { return !!pty; }, get looks() { return looks; }, get look() { return document.documentElement.dataset.look; }, get cell() { return [charW, LINE]; },
   tree: () => [...$("files").querySelectorAll("[data-path]")].map((el) => ({ path: el.dataset.path, dir: el.classList.contains("dir"), grey: el.dataset.grey || "" })),
   hold(on) { holding = on; if (!on) flush(); },
 };

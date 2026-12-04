@@ -550,6 +550,59 @@ const SCENARIOS = {
       clean(page);
     } finally { await page.close(); s.close(); }
   },
+  // Settings switches to Tiles at once, the choice survives a reload, and A's fonts were not fetched before
+  async looka() {
+    const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
+    const key = async (k, code) => { for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code }); };
+    const loaded = () => page.run(`[...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replace(/"/g, "") + " " + f.weight).join(", ")`);
+    // the editor's cell as app.js uses it, against one measured now in the page's font
+    const cellOk = `(() => { const p = document.createElement("span"); p.textContent = "0".repeat(50); document.getElementById("hl").append(p); const w = p.getBoundingClientRect().width / 50; p.remove();
+      return Math.abs(T.cell[0] - w) < 0.01 && T.cell[1] === parseFloat(getComputedStyle(document.getElementById("src")).lineHeight); })()`;
+    try {
+      assert(!(await page.run(`performance.getEntriesByType("resource").some((r) => /fonts-a\\.css|martian|spline/i.test(r.name))`)), "A's fonts were fetched under look B");
+      // a program waits in the terminal while the look changes: its text and the program stay
+      await type(page, "echo before-$((6 * 7)); read x; echo got-$x\r"); await shows(page, "before-42");
+      await click(page, "settings-btn");
+      assert(await page.run(`document.getElementById("settings").open && document.querySelector('#settings input[value="b"]').checked`), "Settings did not open on the look in use");
+      await page.run(`document.querySelector('#settings input[value="a"]').click()`);
+      assert((await page.run("T.look")) === "a", "the look did not change at once");
+      assert((await page.run(`getComputedStyle(document.body).backgroundColor`)) === "rgb(11, 34, 40)", "not the Tiles background");
+      await page.run("document.fonts.ready");
+      assert(await page.run(`document.fonts.check('600 11px "Martian Mono"')`), "Tiles' font is not loaded");
+      // check() also says yes for a family the page does not have: the faces must be loaded
+      await page.wait(`(${JSON.stringify(["Martian Mono 600", "Spline Sans Mono 400"])}).every((f) => [...document.fonts].some((x) => x.status === "loaded" && x.family.replace(/"/g, "") + " " + x.weight === f))`, 10000)
+        .catch(async () => { throw new Error("Tiles' faces are not loaded: " + await loaded()); });
+      await page.wait(`T.term.options.fontFamily.includes("Spline Sans Mono") && ${cellOk}`, 10000).catch(() => { throw new Error("the terminal's font or the editor's cell did not follow the look"); });
+      assert((await page.run(`T.term.options.theme.background`)).toLowerCase() === "#10323a", "the terminal does not have the Tiles' background");
+      const box = (id) => page.run(`JSON.stringify(document.getElementById(${JSON.stringify(id)}).getBoundingClientRect())`).then(JSON.parse);
+      // the editor's box, not the textarea: that is as wide as the longest line, and scrolls in the box
+      const [f, e, t] = [await box("files"), await box("ed"), await box("term")];
+      assert(f.right <= e.left && e.right <= t.left, "the three tiles are not side by side");
+      assert((await page.run("T.screen()")).includes("before-42"), "the terminal's text is gone after the switch");
+      // Escape closes the window, and the keyboard is back on the Settings button
+      await key("Escape", 27);
+      await page.wait(`!document.getElementById("settings").open`);
+      // the close event comes a task after the closing
+      await page.wait(`document.activeElement.id === "settings-btn"`, 2000).catch(async () => { throw new Error("after Escape the keyboard is not on Settings: " + await page.run("document.activeElement.id || document.activeElement.tagName")); });
+      await page.shot(shots + "look-a.png");
+      await type(page, "zz\r"); await shows(page, "got-zz");
+      // and back to B: its background, the terminal's colours and font, the text still there
+      await click(page, "settings-btn");
+      await page.run(`document.querySelector('#settings input[value="b"]').click()`);
+      assert((await page.run(`getComputedStyle(document.body).backgroundColor`)) !== "rgb(11, 34, 40)" && (await page.run(`getComputedStyle(document.querySelector("header")).backgroundColor`)) === "rgb(123, 10, 50)", "B's colours did not come back");
+      assert((await page.run(`T.term.options.theme.background`)).toLowerCase() === "#211a23", "the terminal did not get B's background back");
+      await page.wait(`T.term.options.fontFamily.includes("DM Mono") && ${cellOk}`, 10000).catch(() => { throw new Error("the terminal's font or the editor's cell did not come back to B's"); });
+      assert((await page.run("T.screen()")).includes("got-zz"), "the terminal's text is gone after the switch back");
+      await page.run(`document.querySelector('#settings input[value="a"]').click()`);
+      await page.run(`document.querySelector('#settings form button').click()`);
+      assert(!(await page.run(`document.getElementById("settings").open`)), "Close did not close Settings");
+      await page.run("location.reload()");
+      await page.wait("window.T && T.ready", 90000);
+      assert((await page.run("T.look")) === "a", "the choice did not survive a reload");
+      await click(page, "run"); await shows(page, "bash script.sh");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
 };
 
 const want = process.argv.slice(2).filter((a) => a !== "all");

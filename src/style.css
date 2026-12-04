@@ -1,6 +1,6 @@
 /* Look B: a band on top in the distro's colour, the files card and the work card (editor over terminal) below.
    The colours and fonts are in theme.css. */
-:root { --lh: 23px; --pad: 12px; }      /* app.js mirrors --lh as LINE */
+:root { --lh: 23px; --pad: 12px; }      /* app.js measures the line height (LINE) */
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body { display: flex; flex-direction: column; background: var(--wash); color: var(--ink); font: 14px/1.5 var(--ui); }
@@ -110,7 +110,7 @@ select.text { width: 15ch; padding-right: 4px; appearance: auto; }
 .hl .c { color: var(--muted); font-style: italic; }
 .hl .s { color: var(--c-str); }
 .hl .p { color: var(--c-var); }
-.hl .k { color: var(--band); font-weight: 500; }
+.hl .k { color: var(--c-kw); font-weight: 500; }
 .hl .n { color: var(--c-num); }
 
 /* the bar between editor and terminal: drag it, or the arrow keys */
@@ -144,11 +144,16 @@ dialog li { margin: 4px 0; }
 dialog p { margin: 0; }
 dialog code { padding: 0 4px; border-radius: 4px; background: var(--wash); font: 12.5px var(--mono); }
 dialog form { margin-top: 16px; }
-dialog a { color: var(--band); }
+dialog a { color: var(--link); }
 dialog .fine { margin-top: 10px; color: var(--muted); font-size: 13px; }
 .key { padding: 8px 16px; border: 0; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .key:hover { background: color-mix(in oklab, var(--accent) 86%, #000000); }
-#ask { width: min(420px, calc(100vw - 24px)); }
+#ask, #settings { width: min(420px, calc(100vw - 24px)); }
+/* Settings: one group per thing that can be set (later stages add theirs); a choice applies at the click */
+#settings fieldset { margin: 14px 0 0; padding: 6px 14px 10px; border: 1px solid var(--rule); border-radius: 10px; }
+#settings legend { padding: 0 6px; font-weight: 600; }
+#settings label { display: flex; align-items: center; gap: 10px; padding: 6px 0; cursor: pointer; }
+#settings input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 #ask form { display: flex; gap: 8px; align-items: center; }
 @media (prefers-reduced-motion: reduce) { .chip[data-kind="boot"]::before { animation: none; } }
 @media (max-width: 1000px) { .tabbar { flex-wrap: wrap; } }      /* the buttons go under the file tabs before they push them out */
@@ -187,4 +192,106 @@ html.phone, .phone body { overflow: hidden; overscroll-behavior: none; }
 @media (pointer: coarse) {
   .phone .hl, .phone #src, .phone .rn, .phone select.text { font-size: 16px; }
   .phone .tools select { width: 12ch; }
+}
+
+/* ---------- look A, Tiles (mockups/a-tiles.html): the same elements, other tokens (theme.css) and another arrangement ---------- */
+/* At every width: square corners, the bar's words as tmux has them, the files drawn as the tree command draws them */
+[data-look="a"] { --lh: 22px; }      /* app.js measures it */
+[data-look="a"] *, [data-look="a"] *::before, [data-look="a"] *::after { border-radius: 0 !important; }      /* A has no round corner anywhere */
+[data-look="a"] .band { color: var(--ink); }
+[data-look="a"] .band :focus-visible { outline-color: var(--accent); }
+[data-look="a"] .mark { padding: 0 12px; background: var(--accent); color: var(--on-accent); font: 600 11px/30px var(--disp); letter-spacing: 0; }
+[data-look="a"] .mark span[aria-hidden] { display: none; }
+[data-look="a"] .mark::before { content: "["; content: "[" / ""; }
+[data-look="a"] .mark::after { content: "]"; content: "]" / ""; }
+/* the distros as tmux's windows: 1:debian*, the number by a counter, so the buttons of Stage 2 get theirs */
+[data-look="a"] .distros { gap: 0; padding: 0; background: none; counter-reset: distro; }
+[data-look="a"] .distros button { gap: 0; padding: 0 13px; color: var(--muted); font: 600 11px/30px var(--disp); text-transform: lowercase; }
+[data-look="a"] .distros button::before { counter-increment: distro; content: counter(distro) ":"; content: counter(distro) ":" / ""; }
+[data-look="a"] .distros button[aria-pressed="true"] { background: var(--ink); color: var(--wash); }
+[data-look="a"] .distros button[aria-pressed="true"]::after { content: "*"; content: "*" / ""; }
+[data-look="a"] .distros i, [data-look="a"] .distros small { display: none; }
+[data-look="a"] .state { color: var(--muted); }
+[data-look="a"] .state[data-kind="err"] { color: var(--on-accent); }
+[data-look="a"] .state[data-kind="err"]::before { background: var(--on-accent); color: var(--red); }
+[data-look="a"] .btn.ghost { border-color: var(--edge); color: var(--ink); }
+[data-look="a"] .btn.ghost:hover { background: var(--soft); }
+[data-look="a"] .chip { color: inherit; }
+/* the files as `tree` draws them. Lines of borders: the fonts' Latin part has no box-drawing characters. The rows stay a
+   flat list: --d is the depth, ::before the row's own corner (└), ::after the lines that go on (class gN from tree.js,
+   N = the level; the row's own level gives ├) */
+[data-look="a"] #files { --tree-line: #3F7786; --rail: linear-gradient(var(--tree-line), var(--tree-line)); }
+[data-look="a"] #files [role="tree"] { font-size: 13.5px; line-height: 22px; }
+[data-look="a"] #files [role="tree"]::before { content: "~/project"; content: "~/project" / ""; display: block; padding-left: 4px; color: var(--muted); }
+[data-look="a"] #files .row { --d: 0; position: relative; gap: 6px; min-height: 22px; padding: 0 4px 0 calc(var(--d) * 4ch + 4ch + 4px); }
+[data-look="a"] #files .l2 { --d: 1; } [data-look="a"] #files .l3 { --d: 2; } [data-look="a"] #files .l4 { --d: 3; } [data-look="a"] #files .l5 { --d: 4; }
+[data-look="a"] #files .l6 { --d: 5; } [data-look="a"] #files .l7 { --d: 6; } [data-look="a"] #files .l8 { --d: 7; }
+[data-look="a"] #files .row::before { content: ""; position: absolute; left: calc(var(--d) * 4ch + .5ch + 4px); top: 0; width: 2.5ch; height: 50%; display: block;
+  border: solid var(--tree-line); border-width: 0 0 1px 1px; background: none; clip-path: none; font: inherit; }      /* B gives it its own font: ch must be the row's */
+[data-look="a"] #files .row::after { content: ""; position: absolute; inset: 0 0 0 calc(.5ch + 4px); pointer-events: none;
+  background: var(--g1, none) 0 0 / 1px 100% no-repeat, var(--g2, none) 4ch 0 / 1px 100% no-repeat, var(--g3, none) 8ch 0 / 1px 100% no-repeat, var(--g4, none) 12ch 0 / 1px 100% no-repeat,
+    var(--g5, none) 16ch 0 / 1px 100% no-repeat, var(--g6, none) 20ch 0 / 1px 100% no-repeat, var(--g7, none) 24ch 0 / 1px 100% no-repeat, var(--g8, none) 28ch 0 / 1px 100% no-repeat; }
+[data-look="a"] #files .g1 { --g1: var(--rail); } [data-look="a"] #files .g2 { --g2: var(--rail); } [data-look="a"] #files .g3 { --g3: var(--rail); } [data-look="a"] #files .g4 { --g4: var(--rail); }
+[data-look="a"] #files .g5 { --g5: var(--rail); } [data-look="a"] #files .g6 { --g6: var(--rail); } [data-look="a"] #files .g7 { --g7: var(--rail); } [data-look="a"] #files .g8 { --g8: var(--rail); }
+[data-look="a"] #files .head { flex-wrap: wrap; }      /* its letters are wider than B's */
+[data-look="a"] #files .dir .nm { color: var(--c-kw); }
+[data-look="a"] #files .dir .nm::after { content: "/"; content: "/" / ""; }
+[data-look="a"] #files .dir[aria-expanded="false"] .nm::after { content: "/…"; content: "/…" / ""; }      /* closed: its files are not shown */
+[data-look="a"] #files [aria-current="true"] { background: none; box-shadow: none; }
+[data-look="a"] #files [aria-current="true"] .nm { color: var(--accent); }      /* and 600, as in B */
+[data-look="a"] #files .row:hover { background: var(--wash); }
+[data-look="a"] #files .act { height: 22px; }
+/* the open tab: tmux's * as well as the colour */
+[data-look="a"] .tab.on .nm::after { content: "*"; content: "*" / ""; }
+
+/* Three tiles side by side and tmux's bar at the bottom: where they fit, and not on a phone (Task 8: there A has B's
+   arrangement in A's colours). The bar is the band, moved by order: the keyboard still meets it first. */
+@media (min-width: 1100px) {
+  [data-look="a"]:not(.phone) .band { order: 1; align-items: stretch; height: 30px; gap: 0; padding: 0; font: 600 11px/30px var(--disp); }
+  [data-look="a"]:not(.phone) .state { padding: 0 12px; font: 400 11px/30px var(--disp); }
+  [data-look="a"]:not(.phone) .go { gap: 0; }
+  [data-look="a"]:not(.phone) .btn { padding: 0 12px; border: 0; font: inherit; }
+  [data-look="a"]:not(.phone) .btn.run { background: none; color: var(--ok); }
+  [data-look="a"]:not(.phone) .btn:hover { background: var(--soft); }
+  [data-look="a"]:not(.phone) .band kbd { color: var(--muted); font: inherit; }
+  [data-look="a"]:not(.phone) .band :focus-visible { outline-offset: -2px; }
+  [data-look="a"]:not(.phone) .notice { margin: 12px 8px 0; }
+  [data-look="a"]:not(.phone) #app { grid-template-columns: 244px minmax(0, 1fr) minmax(0, 1.1fr); grid-template-rows: minmax(0, 1fr); gap: 8px; padding: 18px 8px 14px; }
+  [data-look="a"]:not(.phone) .work { display: contents; }
+  [data-look="a"]:not(.phone) .split { display: none; }      /* the tiles' sizes are fixed */
+  [data-look="a"]:not(.phone) :is(#files, .editor-pane, .bottom) { position: relative; border: 1px solid var(--rule); background: var(--paper); overflow: visible; }
+  /* the tile that has the keyboard: its border and caption in the focus colour, and the border twice as thick */
+  [data-look="a"]:not(.phone) :is(#files, .editor-pane, .bottom):focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  [data-look="a"]:not(.phone) .ed:has(#src:focus-visible) { box-shadow: none; }
+  /* each tile's caption, and its buttons, on its top border */
+  [data-look="a"]:not(.phone) #files .head, [data-look="a"]:not(.phone) .btitle { position: absolute; z-index: 3; top: -11px; left: 14px; right: 14px; display: flex; align-items: center;
+    gap: 6px; height: 21px; padding: 0; border: 0; font: 600 10.5px/21px var(--disp); }
+  [data-look="a"]:not(.phone) #files h2, [data-look="a"]:not(.phone) .btitle h2 { flex: none; padding: 0 8px; background: var(--wash); color: var(--muted); font: inherit; text-transform: lowercase; }
+  [data-look="a"]:not(.phone) #files h2 { margin-right: auto; }
+  [data-look="a"]:not(.phone) .btitle { gap: 0; }
+  [data-look="a"]:not(.phone) .btitle h2 { padding-right: 0; }
+  [data-look="a"]:not(.phone) .btitle h2::after { content: ":"; content: ":" / ""; }
+  [data-look="a"]:not(.phone) .chip { gap: 6px; padding: 0 8px 0 6px; background: var(--wash); color: var(--muted); font: inherit; }
+  /* the editor's tabs on its top border, its tools on its bottom border (on the top one they would leave no room for tabs) */
+  [data-look="a"]:not(.phone) .editor-pane { display: grid; grid-template: 0 minmax(0, 1fr) 0 / minmax(0, max-content) auto 1fr; }
+  [data-look="a"]:not(.phone) .tabbar { display: contents; font: 600 10.5px/21px var(--disp); }
+  [data-look="a"]:not(.phone) .tabs, [data-look="a"]:not(.phone) .tab.add, [data-look="a"]:not(.phone) .tools { z-index: 3; height: 21px; }
+  [data-look="a"]:not(.phone) .tabs { grid-area: 1 / 1; margin: -11px 0 0 14px; gap: 6px; scrollbar-width: none; }
+  [data-look="a"]:not(.phone) .tab.add { grid-area: 1 / 2; margin: -11px 0 0 6px; }
+  [data-look="a"]:not(.phone) .ed { grid-area: 2 / 1 / 3 / -1; }
+  [data-look="a"]:not(.phone) .tools { grid-area: 3 / 1 / 4 / -1; justify-self: end; align-self: end; margin: 0 14px -11px 0; gap: 6px; padding: 0; }
+  [data-look="a"]:not(.phone) .tab { gap: 2px; padding: 0 4px 0 8px; background: var(--wash); color: var(--muted); font: inherit; box-shadow: none; }
+  [data-look="a"]:not(.phone) .tab.on, [data-look="a"]:not(.phone) .tab:hover { background: var(--wash); color: var(--ink); box-shadow: none; }
+  [data-look="a"]:not(.phone) .tab.add { padding: 0 8px; }
+  [data-look="a"]:not(.phone) .tx { width: 16px; height: 16px; }
+  [data-look="a"]:not(.phone) #files .head .soft, [data-look="a"]:not(.phone) .tools .text { height: 21px; padding: 0 8px; border: 1px solid var(--edge); background: var(--paper); color: var(--ink); font: inherit;
+    line-height: 19px; text-transform: lowercase; }
+  [data-look="a"]:not(.phone) #files .head .soft:hover, [data-look="a"]:not(.phone) .tools .text:hover { background: var(--soft); }
+  [data-look="a"]:not(.phone) select.text { width: 13ch; }
+  /* the caption of the tile that has the keyboard */
+  [data-look="a"]:not(.phone) #files:focus-within h2, [data-look="a"]:not(.phone) .editor-pane:focus-within .tab.on, [data-look="a"]:not(.phone) .bottom:focus-within .btitle h2, [data-look="a"]:not(.phone) .bottom:focus-within .chip { color: var(--accent); }
+  [data-look="a"]:not(.phone) #files [role="tree"] { padding: 18px 10px 8px; }
+  [data-look="a"]:not(.phone) #files .foot { padding: 0 14px 12px; }
+  [data-look="a"]:not(.phone) .editor-pane { --pad: 18px; }
+  [data-look="a"]:not(.phone) #term { padding: 18px 6px 10px 14px; }
 }

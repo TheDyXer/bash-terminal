@@ -39,14 +39,17 @@ export function createTree(root, on) {
       if (!under.has(up(e.path))) under.set(up(e.path), []);
       under.get(up(e.path)).push(e);
     }
-    const walk = (dir, level) => {
+    // rails: per level down to this row, "1" where a line of the tree command goes on below it (that item has a next
+    // sibling); look A draws them (class gN: the line of level N, style.css)
+    const walk = (dir, level, above) => {
       const kids = (under.get(dir) || []).sort((a, b) => b.dir - a.dir || (a.path < b.path ? -1 : 1));
       kids.forEach((e, i) => {
-        rows.push({ e, level, pos: i + 1, size: kids.length });
-        if (e.dir && !shut.has(e.path)) walk(e.path, level + 1);
+        const rails = above + (i + 1 < kids.length ? "1" : "0");
+        rows.push({ e, level, pos: i + 1, size: kids.length, rails });
+        if (e.dir && !shut.has(e.path)) walk(e.path, level + 1, rails);
       });
     };
-    walk("", 1);
+    walk("", 1, "");
     const vis = rows.map((r) => r.e.path);
     // chosen gone (deleted, renamed, inside a folder that closed): its nearest shown folder, else the item now where it was
     if (chosen && !vis.includes(chosen)) {
@@ -56,9 +59,9 @@ export function createTree(root, on) {
     }
     const stop = chosen || (vis.includes(current) ? current : vis[0]);      // the one tab stop
     order = vis;
-    return rows.map(({ e, level, pos, size }) => {
+    return rows.map(({ e, level, pos, size, rails }) => {
       const why = grey.get(e.path), name = esc(shown(e.path.slice(e.path.lastIndexOf("/") + 1)));
-      return `<li role="treeitem" class="row${e.dir ? " dir" : ""}${why ? " grey" : ""} l${Math.min(level, 8)}" data-path="${esc(e.path)}"${why ? ` data-grey="${why}" title="${NOT_KEPT[why]}"` : ""}` +
+      return `<li role="treeitem" class="row${e.dir ? " dir" : ""}${why ? " grey" : ""} l${Math.min(level, 8)}${[...rails.slice(0, 8)].map((r, k) => (r === "1" ? ` g${k + 1}` : "")).join("")}" data-path="${esc(e.path)}"${why ? ` data-grey="${why}" title="${NOT_KEPT[why]}"` : ""}` +
         ` aria-level="${level}" aria-setsize="${size}" aria-posinset="${pos}" aria-selected="${e.path === chosen}" aria-keyshortcuts="F2 Delete" tabindex="${e.path === stop ? 0 : -1}"` +
         `${e.dir ? ` aria-expanded="${!shut.has(e.path)}"` : ""}${e.path === current ? ' aria-current="true"' : ""}>` +
         `<span class="nm">${name}</span>${why ? `<span class="sr">, ${NOT_KEPT[why]}</span>` : ""}` +
