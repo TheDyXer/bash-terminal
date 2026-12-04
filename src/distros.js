@@ -9,6 +9,8 @@ export const DISTROS = [
   { id: "alpine", name: "Alpine", pm: "apk",    install: "sudo apk add nano",                           probe: "nano" },
 ];
 export const DEFAULT = "debian";
+/** what the page asks the Linux about itself once it is up (bash -c): bash's version, MemTotal, /etc/os-release */
+export const ABOUT = 'echo "${BASH_VERSION%%(*}"; grep -m1 ^MemTotal: /proc/meminfo; cat /etc/os-release';
 
 /** the text of /etc/os-release -> a DISTROS id, or null. ID=archarm is "arch". */
 export function idOf(osRelease) {

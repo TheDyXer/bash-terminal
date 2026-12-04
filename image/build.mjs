@@ -2,8 +2,8 @@
 // The way cc-compiler's image/build.mjs makes its image, for every distro:
 //   1. the distro's official tarball (if the recipe has one) is fetched to out/dl/ and its SHA-256 checked
 //   2. a stock unkernel guest is the sandbox: it unpacks the tree to /build/root, installs with the distro's own
-//      package manager in a chroot, adds unkernel's files (image/rootfs/), records with strace what a login shell and
-//      the examples read (the boot set), and writes ID.tar with the boot set first into out/stage/ID/. Nothing
+//      package manager in a chroot, adds unkernel's files (image/rootfs/), records with strace what a login shell, the
+//      page's first steps and the examples read (the boot set), and writes ID.tar with the boot set first into out/stage/ID/. Nothing
 //      downloaded runs here.
 //   3. mkfs.erofs (image/mkfs/, in WSL on Windows) packs the tar with zstd, keeping that order, to out/ID.erofs.part
 //   4. one boot of the image from a disk that notes every read; how far it reads becomes the header's prefetch
@@ -17,7 +17,7 @@ import { fetchPinned, sha256 } from "./download.mjs";
 import { ACCOUNTS, local, packageList, printable, stagedTar } from "./guards.mjs";
 import { distroHeader, prefetchFor, readHeader } from "./header.mjs";
 import { BUILDERS, RECIPES } from "./recipes.mjs";
-import { DISTROS } from "../src/distros.js";
+import { ABOUT, DISTROS } from "../src/distros.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const out = root + "out/", dl = out + "dl/";
@@ -39,8 +39,27 @@ mkdirSync(dl, { recursive: true });
 const TRACE = `env -i HOME=/home/user USER=user LOGNAME=user SHELL=/bin/bash TERM=xterm-256color LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin /bin/bash -lic '
     ls -l / >/dev/null; cat /etc/os-release >/dev/null; id >/dev/null; setsid true; sleep 0
     mkdir -p /tmp/x && cd /tmp/x && printf "a,1\\nb,2\\n" > p.txt && sh -c "cat p.txt; readlink /proc/self/cwd" >/dev/null
-    bash -n /etc/profile; date +%A; uname -m; seq 1 3; sort -t, -k2 -n p.txt | uniq -c | wc -l; cut -d, -f1 p.txt | grep a; tree -L 1 /tmp/x; cd / && rm -rf /tmp/x'`;
-const TRACED = "bash tree sort uniq cut";      // programs the trace must have run (an execve that worked), or it did not trace the examples
+    bash -n /etc/profile; date +%A; uname -m; seq 1 3; sort -t, -k2 -n p.txt | uniq -c | wc -l; cut -d, -f1 p.txt | grep a; tree -L 1 /tmp/x; cd / && rm -rf /tmp/x
+    bash /tmp/kw-page.sh'`;
+// What the page runs once the Linux is up, before it says "Ready": the same programs with the same kinds of arguments,
+// as the site's user, in ~/project. Compare with src/app.js (boot: ABOUT) and src/shell.js (restore, list, open, read,
+// check). The trace runs it (its files go into the boot set), and so does the boot that measures the prefetch.
+const PAGE = `set -e
+p=$HOME/project
+[ ! -e "$p" ] || { echo "$p is in the image already"; exit 1; }
+bash -c '${ABOUT}' >/dev/null
+sh -c 'mkdir -p -- "$0/$1"' "$p" lib
+sh -c 'mkdir -p -- "$0/$1" && { cat > "$0/$2" && echo w && stat -c "%s|%Y" -- "$0/$2"; }' "$p" . script.sh </etc/hostname >/dev/null
+list() { sh -c '[ -d "$0" ] || exit 3
+date +%s && stat -c %i.%W "$0" && cd "$0" || exit 1
+find . -mindepth 1 ! -path "*$1*" \\( -type d -o -type f \\) -exec stat -c '"'%F|%s|%Y|%n'"' {} +
+exit 0' "$p" $'\\n' >/dev/null; }
+list
+sh -c 'mkdir -p "$0"' "$p"
+list
+(cd "$p" && head -c 1048577 -- script.sh >/dev/null && bash -n -- script.sh)
+rm -rf "$p"`;
+const TRACED = "bash tree sort uniq cut stat find head";      // programs the trace must have run (an execve that worked), or it did not trace the examples and the page
 const ALWAYS = "usr/local/sbin/kw-init etc/hostname etc/passwd etc/group etc/resolv.conf usr/lib/os-release usr/lib/kw-distro usr/lib/kw-image";
 
 // The build guest's network: the internet, never this PC, its LAN or another local address (a package's install
@@ -107,7 +126,10 @@ async function stage(id, d, image, dir) {
     const packages = packageList(id, await sh(d.packages, { quiet: true }));      // its stdout: no file the host would read
     // the boot set: the files the trace opened or ran, resolved inside the chroot, regular files only
     // (-ff: a file per process, so no call is split into "unfinished" and "resumed" lines by another process's)
-    await sh(`if ! strace -ff -qq -o /tmp/boot.trace -e trace=openat,execve chroot --userspec=1000:1000 $R ${TRACE} >/tmp/trace.said 2>&1 </dev/null; then
+    await sh(`cat > $R/tmp/kw-page.sh <<'KWPAGE'
+${PAGE}
+KWPAGE
+      if ! strace -ff -qq -o /tmp/boot.trace -e trace=openat,execve chroot --userspec=1000:1000 $R ${TRACE} >/tmp/trace.said 2>&1 </dev/null; then
         echo "the boot trace failed:"; tail -20 /tmp/trace.said; exit 1
       fi
       cat /tmp/boot.trace.* > /tmp/boot.all
@@ -197,9 +219,8 @@ async function measure(id, image, img) {
       for (const end = Date.now() + 120000; Date.now() < end && !prompt(); ) await sleep(20);
       if (!prompt()) throw new Error(`${id}: no prompt within 120 s; the console showed:\n${printable(seen.slice(-600))}`);
       bootRead = reads.reduce((n, r) => n + r[1], 0);      // up to the prompt
-      await vm.exec("sh", ["-c", 'mkdir -p "$0" && cat > "$0/a.sh"', "/home/user/project"], { input: "echo hi\n" });
-      const n = await vm.exec("bash", ["-n", "a.sh"], { cwd: "/home/user/project" });
-      if (n.exitCode !== 0) throw new Error(`${id}: bash -n failed: ${printable(n.stderr)}`);
+      const pg = await vm.exec("bash", ["-c", PAGE]);      // and what the page runs until "Ready": the prefetch covers it
+      if (pg.exitCode !== 0) throw new Error(`${id}: the page's first steps failed: ${printable(pg.stdout + pg.stderr)}`);
     } finally {
       vm.write("poweroff\n");
       await Promise.race([vm.exited, sleep(8000)]);

@@ -10,12 +10,13 @@ import { fileURLToPath } from "node:url";
 import { createKernel, wispBackend } from "unkernel";
 import { createRelay } from "../proxy/server.mjs";
 import { PROJECT, Shell } from "../src/shell.js";
-import { DISTROS, idOf } from "../src/distros.js";
+import { ABOUT, DISTROS, idOf } from "../src/distros.js";
 import { EXAMPLES } from "../src/examples.js";
 import { EXPECT, examplesPass } from "./expect.mjs";
 
 const MiB = 1048576, mib = (n) => (n / MiB).toFixed(1);
 const ORIGIN = "http://gonogo.local";
+const AFTER_PROMPT = 0;      // image requests the page's first steps may make after the prompt
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const listen = (server) => new Promise((ok) => server.listen(0, "127.0.0.1", () => ok(server.address().port)));
 const plain = (s) => s.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
@@ -40,14 +41,14 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
 
     // the image, as the site serves it: Range answers, every byte sent counted
     const fd = openSync(file, "r"), size = fstatSync(fd).size;
-    let bytes = 0;
+    let bytes = 0, requests = 0;
     const sent = () => bytes;
     const files = http.createServer((req, res) => {
       const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || "");
       const a = m ? +m[1] : 0, b = m && m[2] ? Math.min(+m[2], size - 1) : size - 1;
       const buf = Buffer.alloc(b - a + 1);
       readSync(fd, buf, 0, buf.length, a);
-      bytes += buf.length;
+      bytes += buf.length; requests++;
       res.writeHead(m ? 206 : 200, { "content-length": buf.length, "accept-ranges": "bytes", etag: '"x"', ...(m ? { "content-range": `bytes ${a}-${b}/${size}` } : {}) });
       res.end(buf);
     });
@@ -80,7 +81,17 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
       const shell = new Shell(vm), pty = await shell.open(100, 30), dec = new TextDecoder();
       pty.output.pipeTo(new WritableStream({ write: (b) => { seen += dec.decode(b, { stream: true }); } })).catch(() => {});
       await until(() => plain(screen()).trimEnd().endsWith("⇒"), Math.max(0, 60000 - (Date.now() - t0))).catch((e) => { throw new Error(`${d.id}: no prompt within 60 s of the start: ${e.message}`); });
-      const promptMs = Date.now() - t0, boot = sent();
+      const promptMs = Date.now() - t0, boot = sent(), bootRequests = requests;
+      // what a first visit does next, up to "Ready" (src/app.js boot): ABOUT, the welcome example put into ~/project,
+      // a look, a read, bash -n. The build's boot set holds their files, so they cost no request of their own.
+      const about = await vm.exec("bash", ["-c", ABOUT]);
+      assert.ok(about.exitCode === 0 && /^5\.\d+\.\d+\nMemTotal: +\d+ kB\n/.test(about.stdout), `${d.id}: the page's ABOUT line gave ${said(about)}`);
+      const welcome = EXAMPLES[0].files.map((f) => ({ path: f.name, text: f.text }));
+      await shell.restore(welcome);
+      assert.ok((await shell.list()).entries.some((e) => e.path === welcome[0].path), `${d.id}: the welcome example is not in ~/project after restore`);
+      assert.equal(new TextDecoder().decode(await shell.read(welcome[0].path)), welcome[0].text);
+      assert.deepEqual(await shell.check(welcome[0].path), []);
+      const readyMs = Date.now() - t0, ready = sent(), afterKiB = ((ready - boot) / 1024).toFixed(0), afterRequests = requests - bootRequests;
       // the last line as the terminal shows it: after a \r (readline redraws the prompt) the text overwrites what was there
       const lastLine = (s) => plain(s).trimEnd().split("\n").pop().split("\r").reduce((s, part) => part + s.slice(part.length), "").trimEnd();
       const last = lastLine(screen());
@@ -113,8 +124,10 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
       assert.equal(rc, "0", `${d.id}: \`sudo -n true\` typed into the terminal gave rc=${rc}; the terminal showed:\n${plain(seen.slice(mark))}`);
       // an image of 16 MiB or less is fetched whole; the SDK's first request (256 KiB, for the header) comes on top,
       // since its prefetch starts at byte 0 again. A larger one: 12 MiB, that request included.
+      // Counted up to "Ready", the page's first steps included.
       const most = size <= 16 * MiB ? size + 256 * 1024 : 12 * MiB;
-      assert.ok(boot <= most, `${d.id}: the boot fetched ${boot} bytes (${mib(boot)} MiB) of ${size}; at most ${most} may be. Check the prefetch in the image's header (out/${d.id}.json) and the boot set the build put first`);
+      assert.ok(ready <= most, `${d.id}: the boot and the page's first steps fetched ${ready} bytes (${mib(ready)} MiB) of ${size}; at most ${most} may be. Check the prefetch in the image's header (out/${d.id}.json) and the boot set the build put first`);
+      assert.ok(afterRequests <= AFTER_PROMPT, `${d.id}: the page's first steps after the prompt made ${afterRequests} requests for the image (${afterKiB} KiB), more than ${AFTER_PROMPT}: their files are not in the boot set (image/build.mjs, PAGE)`);
 
       await expect("uname -m", "aarch64\n", "not an arm64 Linux");
       const os = await sh("cat /etc/os-release");
@@ -145,7 +158,7 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
       assert.match(probe, new RegExp(`/${d.probe}\\n$`), `${d.id}: \`${d.install}\` said 0, but \`command -v ${d.probe}\` gave ${JSON.stringify(probe)}`);
 
       // the README's table comes from these lines
-      console.log(`${d.id}: image ${mib(size)} MiB, boot fetch ${mib(boot)} MiB, ${promptMs} ms to the prompt, install ${installMs} ms`);
+      console.log(`${d.id}: image ${mib(size)} MiB, boot fetch ${mib(boot)} MiB, ${promptMs} ms to the prompt, ${afterKiB} KiB after the prompt in ${afterRequests} requests, ${readyMs} ms to ready, install ${installMs} ms`);
     } finally {
       if (vm) { vm.write("poweroff\n"); await Promise.race([vm.exited, sleep(10000)]); }
       for (const s of [files, relay]) { s.closeAllConnections(); s.close(); }
