@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { createKernel, wispBackend } from "unkernel";
-import { createRelay } from "../proxy/server.mjs";
+import { createRelay, DEFAULTS } from "../proxy/server.mjs";
 
 const ORIGIN = "http://test.local";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -134,6 +134,11 @@ test("tabs per visitor are limited", async () => {
   first.close();
   await sleep(200);
   assert.equal(await handshake(port, "/wisp/", { Origin: ORIGIN }), 101);
+});
+
+test("the shared download limit is 1.5 MB per second for all visitors together, the upload limit 250 kB", () => {
+  assert.equal(DEFAULTS.downBytesPerSec, 1_500_000);
+  assert.equal(DEFAULTS.upBytesPerSec, 250_000);
 });
 
 test("bytes are paced", async () => {

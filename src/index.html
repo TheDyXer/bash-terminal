@@ -136,7 +136,7 @@
   <p>Arch here is Arch Linux ARM, a separate community project that brings Arch Linux to ARM computers. It comes without manual pages. If a program you just installed there will not start, with an error that names <code>GLIBC</code> or a <code>.so</code> file, the image is older than Arch's packages.</p>
   <p>Alpine's <code>sudo</code> is a small stand-in: <code>sudo command</code> works, most of sudo's options do not.</p>
   <h3>The internet</h3>
-  <p><code>curl</code> reaches web sites (http and https). A browser cannot open such connections itself, so they go through a relay of this site, which has limits: web ports only, one speed limit for all visitors together (1 MB per second for downloads), and a limit on new connections. The relay keeps a log of the time, your internet address and the name of the site you connected to, to stop misuse; an https connection's content it cannot read.</p>
+  <p><code>curl</code> reaches web sites (http and https). A browser cannot open such connections itself, so they go through a relay of this site, which has limits: web ports only, one speed limit for all visitors together (1.5 MB per second for downloads), and a limit on new connections. The relay keeps a log of the time, your internet address and the name of the site you connected to, to stop misuse; an https connection's content it cannot read.</p>
   <h3>Different from a real computer</h3>
   <p>The processor is emulated, so a long loop runs about ten times slower than on a PC. Everything you install or change outside <code>~/project</code> is in memory and is gone on reload. <code>ping</code>, <code>ssh</code> and other ports than the web's do not get out.</p>
   <h3>Visits</h3>

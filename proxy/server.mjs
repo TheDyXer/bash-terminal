@@ -26,7 +26,7 @@ export const DEFAULTS = {
   streamsPerSocket: 32, streamsPerHost: 12,
   clientBurst: 40, clientPerSec: 2,   // new connections of one visitor
   allBurst: 120, allPerSec: 8,        // new connections of everybody: far below what a provider calls a scan
-  downBytesPerSec: 1_000_000, upBytesPerSec: 250_000,
+  downBytesPerSec: 1_500_000, upBytesPerSec: 250_000,
   tripAfter: 600, tripWindowMs: 600_000, tripForMs: 1_800_000,
   notify: null,                       // (text) => void
   log: (line) => console.log(`${new Date().toISOString()} ${line}`),
