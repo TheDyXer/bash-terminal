@@ -4,7 +4,7 @@ import { EXAMPLES } from "./examples.js";
 import { Shell, isScript } from "./shell.js";
 import { kept, compare, isText, fromV1, okPath, MAX_FILE } from "./project.js";
 import { openStore } from "./store.js";
-import { createTree, NAME_RULE } from "./tree.js";
+import { createTree, whyNot, shown, SLASH_RULE } from "./tree.js";
 import { XTERM, XTERM_FIT } from "./build.js";
 
 const $ = (id) => document.getElementById(id);
@@ -19,7 +19,7 @@ const PUT_BACK = "~/project was missing in the terminal: your files were put bac
 const UNREADABLE = "~/project cannot be read in the terminal: your files here were kept";
 const clashed = (path) => `${path} changed in the terminal while you typed: your text was kept`;
 const WHY = { size: "larger than 1 MB", binary: "not a text file", name: "its name has characters the page does not handle", full: "the project is over 5 MB" };
-const notKept = (path, why) => `${path} is not kept and cannot be opened here: use the terminal (${WHY[why]})`;
+const notKept = (path, why) => `${shown(path)} is not kept and cannot be opened here: use the terminal (${WHY[why]})`;
 const asFiles = (x) => x.files.map((f) => ({ path: f.name, text: f.text }));      // examples.js names them as version 1 did
 const countLines = (s) => { let n = 1; for (let i = s.indexOf("\n"); i >= 0; i = s.indexOf("\n", i + 1)) n++; return n; };
 const count = (name) => { try { window.umami?.track(name); } catch { /* a blocker, or offline: nothing is counted */ } };
@@ -54,13 +54,22 @@ function fail(e) { setState(String(e && e.message || e), "err"); }
 let problem = "", note = "", noteKind = "wait", busy = false;
 function settle() { busy = false; if (note) setState(note, noteKind); else if (problem) setState(problem, "err"); else setState(READY); }
 function say(text, kind = "wait") { note = text; noteKind = kind; settle(); }
+// The question opens on Cancel (autofocus). Its close event comes a task after the closing: a question asked right
+// after the last one closed would otherwise take that event as its own answer.
+let answer = null;      // the resolve of the question last asked, until its answer is known
 function ask(text, yes) {
   const d = $("ask");
+  answer?.(d.returnValue === "yes");      // closed, its close event not here yet: the dialog still holds its answer
   $("ask-text").textContent = text; $("ask-yes").textContent = yes;
   d.returnValue = "";
   d.showModal();
-  return new Promise((ok) => d.addEventListener("close", () => ok(d.returnValue === "yes"), { once: true }));
+  return new Promise((ok) => { answer = ok; });
 }
+$("ask").addEventListener("close", () => {
+  if ($("ask").open || !answer) return;      // the late close event of a question already answered
+  const ok = answer; answer = null;
+  ok($("ask").returnValue === "yes");
+});
 function draw() { tree.render(listing, { current: st.cur, grey, closed: st.closed }); }
 
 // ---------- the browser's copy ----------
@@ -272,10 +281,12 @@ function replaceProject(list) {
 
 // ---------- file tabs ----------
 function renderTabs() {
+  const had = $("tabs").contains(document.activeElement);      // the keyboard was on a tab, its × or its name: it stays on the open tab
   $("tabs").innerHTML = st.open.map((p, i) =>
     `<div class="tab${p === st.cur ? " on" : ""}" role="tab" aria-selected="${p === st.cur}" tabindex="0" data-i="${i}" title="Double-click to rename">` +
     `<span class="nm">${esc(p)}</span>` +
     `<button class="tx" data-close="${i}" aria-label="Close ${esc(p)}" title="Close this tab (the file stays)">×</button></div>`).join("");
+  if (had) ($("tabs").querySelector(".tab.on") || $("add")).focus();
   const name = target();
   $("run").title = name ? `Save the files into the Linux and type "bash ${name}" into the terminal` : "No script to run: a script's name ends in .sh";
 }
@@ -337,7 +348,8 @@ function newItem(dir, kind) {
 function renamePath(from, to) {
   return serial(async () => {
     if (to === from) return false;
-    if (!okPath(to) || [...files.keys()].some((p) => under(p, from) && !okPath(moved(p, from, to)))) return refuse(NAME_RULE);
+    const bad = whyNot(to) || [...files.keys()].filter((p) => under(p, from)).map((p) => whyNot(moved(p, from, to))).find(Boolean);
+    if (bad) return refuse(bad);
     if (files.has(to) || listing.some((e) => e.path === to)) return refuse(`There already is a file called ${to}`);
     try { await move(from, to); } catch (e) { return refuse(`Could not rename ${from}: ${e && e.message || e}`); }
     if (note === treeNote) say("");
@@ -352,7 +364,7 @@ async function move(from, to) {
     await shell.rename(from, to);
   }
   // from here on nothing waits: the store, known, dirty, the tabs and the tree all move in one step
-  for (const [p, t] of [...files]) if (under(p, from)) { drop(p); keep(moved(p, from, to), t); }
+  for (const [p, t] of [...files]) if (under(p, from)) { keep(moved(p, from, to), t); drop(p); }      // a tab that dies in between has it twice, never not at all
   for (const m of [known, odd]) for (const [p, v] of [...m]) if (under(p, from)) { m.delete(p); m.set(moved(p, from, to), v); }      // mv keeps size and mtime
   for (const p of [...dirty]) if (under(p, from)) { dirty.delete(p); dirty.add(moved(p, from, to)); }
   listing = listing.map((e) => ({ ...e, path: moved(e.path, from, to) }));
@@ -384,18 +396,20 @@ async function removePath(p) {
 function rename(i) {
   const tab = $("tabs").querySelector(`.tab[data-i="${i}"] .nm`), old = st.open[i];
   if (!tab) return;
-  tab.outerHTML = `<input class="rn" value="${esc(old)}" aria-label="File name" spellcheck="false">`;
+  const dir = old.slice(0, old.lastIndexOf("/") + 1);      // a name is asked, not a path: the file stays in its folder
+  tab.outerHTML = `<input class="rn" value="${esc(old.slice(dir.length))}" aria-label="New name for ${esc(old)}" spellcheck="false">`;
   const inp = $("tabs").querySelector(".rn");
   let done = false;
   const finish = (yes) => {
     if (done) return;
     done = true;
     const name = inp.value.trim();
-    if (yes && name && name !== old) return renamePath(old, name).then(() => { renderTabs(); renderGutter(); });
+    if (yes && name.includes("/")) refuse(SLASH_RULE);
+    else if (yes && name && dir + name !== old) return renamePath(old, dir + name).then(() => { renderTabs(); renderGutter(); });
     renderTabs(); renderGutter();
   };
   inp.addEventListener("keydown", (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); e.stopPropagation(); });
-  inp.addEventListener("blur", () => finish(true));
+  inp.addEventListener("blur", () => { if (document.hasFocus()) finish(true); });      // the window lost focus: a half-typed name waits
   inp.focus(); inp.select();
 }
 $("tabs").addEventListener("click", (e) => {

@@ -2,8 +2,8 @@
 // Pure functions, so they run under Node in the tests (tests/project.test.mjs).
 
 /** One part of a path: nothing that could be an option, a hidden file or a way out of the folder. */
-export const SEG = /^[A-Za-z0-9_][\w.-]{0,63}$/;
-export const MAX_FILE = 1 << 20, MAX_ALL = 5 << 20, MAX_DEPTH = 8;
+export const MAX_FILE = 1 << 20, MAX_ALL = 5 << 20, MAX_DEPTH = 8, MAX_NAME = 64;
+export const SEG = new RegExp(`^[A-Za-z0-9_][\\w.-]{0,${MAX_NAME - 1}}$`);
 
 /** every part of the path matches SEG, and there are at most MAX_DEPTH parts */
 export function okPath(path) {

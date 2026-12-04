@@ -1,11 +1,23 @@
 // The file tree: ~/project as the last look at the Linux saw it, worked by mouse and by keyboard (the ARIA tree
 // pattern). What an action means for the files (open, make, rename, delete) is the page's (on); the tree asks names
 // in the row and keeps the keyboard where it was.
-import { okPath } from "./project.js";
+import { okPath, MAX_NAME, MAX_DEPTH } from "./project.js";
 
+// ' and ` are left as they are: safe only while every attribute of the tree is double-quoted
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+/** A name as the page shows it: control and format characters (U+202E, U+2028 ...) as U+FFFD. Display only. */
+export const shown = (s) => String(s).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "\uFFFD");
 const up = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 export const NAME_RULE = "A file name has letters, digits, dots, - and _ and no spaces: backup.sh, names.txt";
+export const SLASH_RULE = "A name has no /: New file and New folder make it in the chosen folder";
+/** -> "" when the page can keep the path, else the sentence of the rule it breaks */
+export function whyNot(path) {
+  const parts = path.split("/");
+  if (okPath(path)) return "";
+  if (parts.some((p) => p.length > MAX_NAME)) return `A name is at most ${MAX_NAME} characters long`;
+  if (parts.length > MAX_DEPTH) return `The page keeps folders at most ${MAX_DEPTH} deep: deeper ones only in the terminal`;
+  return NAME_RULE;
+}
 const NOT_KEPT = { size: "not kept: larger than 1 MB", binary: "not kept: not a text file", name: "not kept: this name can only be used in the terminal", full: "not kept: the project is over 5 MB" };
 
 /** root: the panel (#files), holding #new-file, #new-dir and the list with role="tree".
@@ -45,9 +57,9 @@ export function createTree(root, on) {
     const stop = chosen || (vis.includes(current) ? current : vis[0]);      // the one tab stop
     order = vis;
     return rows.map(({ e, level, pos, size }) => {
-      const why = grey.get(e.path), name = esc(e.path.slice(e.path.lastIndexOf("/") + 1));
+      const why = grey.get(e.path), name = esc(shown(e.path.slice(e.path.lastIndexOf("/") + 1)));
       return `<li role="treeitem" class="row${e.dir ? " dir" : ""}${why ? " grey" : ""} l${Math.min(level, 8)}" data-path="${esc(e.path)}"${why ? ` data-grey="${why}" title="${NOT_KEPT[why]}"` : ""}` +
-        ` aria-level="${level}" aria-setsize="${size}" aria-posinset="${pos}" aria-selected="${e.path === chosen}" tabindex="${e.path === stop ? 0 : -1}"` +
+        ` aria-level="${level}" aria-setsize="${size}" aria-posinset="${pos}" aria-selected="${e.path === chosen}" aria-keyshortcuts="F2 Delete" tabindex="${e.path === stop ? 0 : -1}"` +
         `${e.dir ? ` aria-expanded="${!shut.has(e.path)}"` : ""}${e.path === current ? ' aria-current="true"' : ""}>` +
         `<span class="nm">${name}</span>${why ? `<span class="sr">, ${NOT_KEPT[why]}</span>` : ""}` +
         `<span class="act" data-act="rename" title="Rename (F2)" aria-hidden="true">✎</span><span class="act" data-act="remove" title="Delete (Delete key)" aria-hidden="true">×</span></li>`;
@@ -73,8 +85,10 @@ export function createTree(root, on) {
 
   function act(what, p) {
     const why = entry(p) && args[1].grey.get(p);
-    if (why) return on.say(`${p} can only be renamed or deleted in the terminal (${NOT_KEPT[why]})`);
-    if (what === "rename") edit(p); else on.remove(p);
+    if (why) return on.say(`${shown(p)} can only be renamed or deleted in the terminal (${NOT_KEPT[why]})`);
+    if (what === "rename") return edit(p);
+    // the question took the keyboard; a look may have redrawn the row it came from: it comes back to the tree
+    Promise.resolve(on.remove(p)).then(() => { if (!document.activeElement || document.activeElement === document.body) paint(true); });
   }
   list.addEventListener("click", (e) => {
     const row = e.target.closest('[role="treeitem"]');
@@ -86,7 +100,7 @@ export function createTree(root, on) {
   });
   list.addEventListener("keydown", (e) => {
     const row = e.target;
-    if (row.getAttribute?.("role") !== "treeitem" || e.altKey || e.ctrlKey || e.metaKey) return;      // the name's input has its own keys
+    if (row.getAttribute?.("role") !== "treeitem" || e.altKey || e.ctrlKey || (e.metaKey && e.key !== "Backspace")) return;      // the name's input has its own keys
     const rows = [...list.querySelectorAll('[role="treeitem"]')], i = rows.indexOf(row), p = row.dataset.path;
     const dir = row.classList.contains("dir"), open = row.getAttribute("aria-expanded") === "true";
     const go = (r) => r?.focus();
@@ -99,6 +113,7 @@ export function createTree(root, on) {
       case "ArrowLeft": if (dir && open) on.fold(p, true); else go(rows.find((r) => r.dataset.path === up(p))); break;
       case "Enter": case " ": if (dir) on.fold(p, open); else on.open(p); break;
       case "F2": act("rename", p); break;
+      case "Backspace": if (!e.metaKey) return; act("remove", p); break;      // Cmd+Backspace: a Mac's Delete
       case "Delete": act("remove", p); break;
       default: return;
     }
@@ -120,7 +135,8 @@ export function createTree(root, on) {
       done = true; inp.readOnly = true;
       const name = inp.value.trim(), to = (up(p) ? up(p) + "/" : "") + name;
       if (yes && name && to !== p) {
-        if (!okPath(to)) on.say(NAME_RULE);      // the old name stays, and the row keeps the keyboard
+        const bad = name.includes("/") ? SLASH_RULE : whyNot(to);
+        if (bad) on.say(bad);      // the old name stays, and the row keeps the keyboard
         else if ((await on.rename(p, to)) && chosen === p) chosen = to;
       }
       editing = false;
@@ -130,7 +146,7 @@ export function createTree(root, on) {
       e.stopPropagation();
       if (e.key === "Enter") { e.preventDefault(); finish(true, true); } else if (e.key === "Escape") { e.preventDefault(); finish(false, true); }
     });
-    inp.addEventListener("blur", () => finish(true, false));
+    inp.addEventListener("blur", () => { if (document.hasFocus()) finish(true, false); });      // the window lost focus: a half-typed name waits
     inp.focus(); inp.select();
   }
 

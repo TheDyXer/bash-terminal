@@ -398,6 +398,118 @@ const SCENARIOS = {
       clean(page);
     } finally { await page.close(); s.close(); }
   },
+  // the tree on folders and odd names: (c) a name the page cannot handle is text, never markup, and only the terminal
+  // acts on it; (a) a folder renamed with typed text inside; (n) names with a / or too long are refused with their rule;
+  // (d) Escape keeps the old name; (e) a rename the Linux refuses changes nothing; (b) a folder with a dirty and a clean
+  // file, and a plain file, deleted: no stored copy comes back. The question opens on Cancel; the keyboard stays.
+  async treefolder() {
+    const s = await site(), page = await ready(s.url);
+    try {
+      const key = (k, more = {}) => page.run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true, ...${JSON.stringify(more)} }))`);
+      const enter = async () => { for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}) }); };
+      const name = (text, k = "Enter") => page.run(`(() => { const i = document.querySelector("#files input"); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true })); })()`);
+      const focus = (p) => page.run(`[...document.querySelectorAll('#files [role="treeitem"]')].find((r) => r.dataset.path === ${JSON.stringify(p)}).focus()`);
+      const row = (p) => `[...document.querySelectorAll('#files [role="treeitem"]')].find((r) => r.dataset.path === ${JSON.stringify(p)})`;
+      const has = (p) => page.run(`T.tree().some((e) => e.path === ${JSON.stringify(p)})`);
+      const tabs = () => page.run(`[...document.querySelectorAll("#tabs .nm")].map((t) => t.textContent)`);
+      const active = () => page.run(`(() => { const a = document.activeElement; return a.getAttribute("role") === "treeitem" ? "row " + a.dataset.path : a.classList.contains("tab") ? "tab " + a.querySelector(".nm").textContent : a.id || a.tagName; })()`);
+      const stored = () => page.run(`new Promise((ok, bad) => { const r = indexedDB.open("bash", 1); r.onerror = bad; r.onsuccess = () => { const q = r.result.transaction("project").objectStore("project").getAllKeys(); q.onsuccess = () => { r.result.close(); ok(q.result); }; q.onerror = bad; }; })`);
+      const ODD = ['x<b>"y.txt', "q&amp;.sh"], RTL = "r‮ev.txt";
+      await type(page, `mkdir -p a/b; echo x > a/b/f.sh; echo y > a/b/g.sh; echo z > plain.txt; touch 'x<b>"y.txt'; touch -- 'q&amp;.sh'; touch "$(printf 'r\\342\\200\\256ev.txt')"\r`);
+      await page.wait(`${JSON.stringify([...ODD, RTL, "a/b/g.sh", "plain.txt"])}.every((p) => T.tree().some((e) => e.path === p))`, 8000);
+      // (c)
+      for (const p of ODD) assert(await page.run(`${row(p)}.querySelector(".nm").textContent === ${JSON.stringify(p)} && ${row(p)}.dataset.grey === "name"`), "the odd name is not shown as text: " + p);
+      assert(await page.run(`document.querySelector('#files [role="tree"] b') === null && !document.querySelector('#files [role="tree"]').innerHTML.includes("<b>")`), "a name became markup in the tree");
+      assert(await page.run(`!${row(RTL)}.querySelector(".nm").textContent.includes("\\u202e") && ${row(RTL)}.querySelector(".nm").textContent.includes("\\ufffd")`), "a control character of a name is shown as it is");
+      assert(await page.run(`${row("plain.txt")}.getAttribute("aria-keyshortcuts") === "F2 Delete"`), "the row does not announce its keys");
+      for (const p of [...ODD, RTL]) {
+        for (const how of ["F2", "Delete", "rename", "remove"]) {
+          await page.run(`document.getElementById("state").textContent = ""`);
+          if (how === "F2" || how === "Delete") { await focus(p); await key(how); } else await page.run(`${row(p)}.querySelector('[data-act="${how}"]').click()`);
+          const said = await state(page);
+          assert(said.includes("can only be renamed or deleted in the terminal") && !said.includes("‮"), `${how} on ${p} did not say the terminal's line, made safe: ` + said);
+          assert(await page.run(`!document.querySelector("#files input") && !document.getElementById("ask").open`), `${how} on ${p} started a rename or a delete`);
+        }
+      }
+      await type(page, `echo "[odd:$(ls x* q* r* | wc -l)]"\r`); await shows(page, "[odd:3]");
+      // (a)
+      await page.run(`${row("a/b/f.sh")}.click()`);
+      await page.wait(`document.getElementById("src").value === "x\\n"`);
+      await page.run("T.hold(true)");
+      await setCode(page, "typed\n");
+      await focus("a"); await key("F2"); await name("c");
+      await page.wait(`T.tree().some((e) => e.path === "c/b/f.sh") && !T.tree().some((e) => e.path === "a")`, 8000);
+      assert((await tabs()).includes("c/b/f.sh") && !(await tabs()).includes("a/b/f.sh"), "the tab did not follow the folder's rename: " + await tabs());
+      assert((await page.run(`document.getElementById("src").value`)) === "typed\n", "the typed text left the editor");
+      await page.run("T.hold(false)");
+      await type(page, `echo "[a:$(cat c/b/f.sh)]"\r`); await shows(page, "[a:typed]");
+      // (n), (d)
+      await focus("c/b/g.sh"); await key("F2"); await name("sub/x.sh");
+      assert((await state(page)).startsWith("A name has no /"), "a name with a / was not refused with its rule: " + await state(page));
+      await focus("c/b/g.sh"); await key("F2"); await name("n".repeat(65) + ".sh");
+      assert((await state(page)).includes("at most 64 characters"), "a long name was not refused with its rule: " + await state(page));
+      await focus("c/b/g.sh"); await key("F2"); await name("zzz.sh", "Escape");
+      await page.wait(`T.looks >= ${(await page.run("T.looks")) + 1}`, 8000);
+      assert((await has("c/b/g.sh")) && !(await has("c/b/zzz.sh")), "Escape did not keep the old name");
+      // (e) the Linux refuses: the page's records stay as they were
+      await page.run(`${row("c/b/g.sh")}.click()`);
+      await page.wait(`document.getElementById("src").value === "y\\n"`);
+      await type(page, "chmod 555 c/b; echo locked-$((2 + 2))\r"); await shows(page, "locked-4");
+      await focus("c/b/g.sh"); await key("F2"); await name("h.sh");
+      await page.wait(`document.getElementById("state").textContent.startsWith("Could not rename c/b/g.sh")`, 8000);
+      await page.run(`${row("c/b/f.sh")}.click()`);      // the tabs and the tree drawn again from the page's records, before a look
+      assert((await has("c/b/g.sh")) && !(await has("c/b/h.sh")), "a refused rename changed the tree");
+      assert((await tabs()).includes("c/b/g.sh") && !(await tabs()).includes("c/b/h.sh"), "a refused rename changed the tabs");
+      const s1 = await stored();
+      assert(s1.includes("c/b/g.sh") && !s1.includes("c/b/h.sh"), "a refused rename changed the stored copies: " + s1);
+      await type(page, "chmod 755 c/b; echo open-$((2 + 2))\r"); await shows(page, "open-4");
+      await page.run(`${row("c/b/g.sh")}.click()`);
+      await page.wait(`document.querySelector("#tabs .on .nm").textContent === "c/b/g.sh"`);
+      // a tab's rename asks for the name alone, and it and a tab's × leave the keyboard on the open tab
+      await page.run(`document.querySelector("#tabs .on").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
+      assert((await page.run(`document.querySelector("#tabs .rn").value`)) === "g.sh", "the tab's rename does not ask for the name alone");
+      await page.run(`(() => { const i = document.querySelector("#tabs .rn"); i.value = "g2.sh"; i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
+      await page.wait(`T.tree().some((e) => e.path === "c/b/g2.sh")`, 8000);
+      assert((await active()) === "tab c/b/g2.sh", "after a tab's rename the keyboard is on " + await active());
+      await page.run(`document.querySelector('#tabs .on .tx').focus(); document.querySelector('#tabs .on .tx').click()`);
+      assert((await active()).startsWith("tab "), "after a tab's × the keyboard is on " + await active());
+      // (b) the question opens on Cancel; Enter there deletes nothing
+      await page.run(`${row("c/b/f.sh")}.click()`);
+      await page.wait(`document.getElementById("src").value === "typed\\n"`);
+      await page.run("T.hold(true)");
+      await setCode(page, "late\n");
+      await focus("c"); await key("Delete");
+      await page.wait(`document.getElementById("ask").open`);
+      assert(await page.run(`document.activeElement.value === "" && document.activeElement.textContent === "Cancel"`), "the question does not open on Cancel");
+      await enter();
+      await page.wait(`!document.getElementById("ask").open`);
+      assert((await has("c")) && (await has("c/b/f.sh")), "Enter on the question deleted the folder");
+      // asked again; a look redraws the list while the question is open: afterwards a row has the keyboard
+      await focus("c"); await key("Delete");
+      await page.wait(`document.getElementById("ask").open`);
+      await type(page, "touch w.txt\r");
+      await page.wait(`T.tree().some((e) => e.path === "w.txt")`, 8000);
+      await click(page, "ask-yes");
+      await page.wait(`!T.tree().some((e) => e.path === "c" || e.path.startsWith("c/"))`, 8000);
+      await page.run("T.hold(false)");
+      assert((await active()).startsWith("row "), "after the delete the keyboard is on " + await active());
+      // a plain file: Backspace alone does nothing, Cmd+Backspace asks
+      await focus("plain.txt"); await key("Backspace");
+      assert(!(await page.run(`document.getElementById("ask").open`)), "a plain Backspace asked to delete");
+      await key("Backspace", { metaKey: true });
+      await page.wait(`document.getElementById("ask").open`); await click(page, "ask-yes");
+      await page.wait(`!T.tree().some((e) => e.path === "plain.txt")`, 8000);
+      await page.run("location.reload()");
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      await page.wait(`T.tree().some((e) => e.path === "w.txt") && T.looks >= 1`, 8000);
+      const gone = ["c", "c/b", "c/b/f.sh", "c/b/g.sh", "c/b/g2.sh", "a", "a/b/f.sh", "plain.txt"], after = await stored();
+      assert(!gone.some((p) => after.includes(p)), "a stored copy came back: " + after);
+      for (const p of gone) assert(!(await has(p)), p + " is back in the tree after a reload");
+      await type(page, "ls -d c a plain.txt\r"); await shows(page, "cannot access 'plain.txt': No such file");
+      assert((await page.run("T.screen()")).includes("cannot access 'c': No such file"), "the deleted folder is back in the Linux");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
 };
 
 const want = process.argv.slice(2).filter((a) => a !== "all");
