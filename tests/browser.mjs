@@ -1771,6 +1771,109 @@ const SCENARIOS = {
       clean(page);
     } finally { await page.close(); s.close(); }
   },
+  // a switch during a debug session: it counts as a program, so the page asks; No leaves the session as it was; Yes
+  // ends it and the next Linux has the debugger; a breakpoint stays with its file; an ended session closes without a question
+  async debugswitch() {
+    const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
+    try {
+      await setCode(page, LOOP3);
+      await page.wait("T.dbg().installed", 30000);
+      await page.run(`document.querySelector('#lines .ln:nth-child(4)').click()`);
+      await click(page, "debug");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 2`, 30000);
+      await pickD(page, "ubuntu");
+      await page.wait(`document.getElementById("ask").open`, 10000).catch(() => { throw new Error("a switch during a debug session did not ask"); });
+      await click(page, "ask-no");
+      await sleep(1000);
+      const d = await dbgView(page);
+      assert((await page.run("T.distro")) === "debian" && d.state === "stopped" && d.line === 2 && (await page.run(`document.getElementById("src").readOnly && !document.getElementById("dbg").hidden`)),
+        "No did not leave the session as it was: " + JSON.stringify(d));
+      await click(page, "dbg-next");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 3`, 15000);
+      await pickD(page, "ubuntu");
+      await page.wait(`document.getElementById("ask").open`, 10000);
+      await click(page, "ask-yes");
+      await runs(page, "ubuntu", 120000);
+      assert((await dbgView(page)).state === "off" && !(await page.run(`document.getElementById("src").readOnly`)), "after Yes the session of Debian is still open: " + JSON.stringify(await dbgView(page)));
+      assert((await page.run(`JSON.parse(localStorage.getItem("bash.v2")).bps["script.sh"].join()`)) === "4", "the breakpoint did not stay over the switch");
+      await dbgRound(page, "ubuntu");
+      // the session ended and is only looked back at: a switch closes it, no question
+      await page.run(`(() => { const d = document.getElementById("ask"), show = d.showModal.bind(d); window.asked = 0; d.showModal = () => { asked++; show(); }; })()`);
+      await pickD(page, "debian");
+      await runs(page, "debian", 120000);
+      assert((await page.run("asked")) === 0 && (await dbgView(page)).state === "off", "an ended session made the switch ask, or stayed open: " + JSON.stringify(await dbgView(page)));
+      await dbgRound(page, "debian, again");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // Debug on Alpine (BusyBox) and on Fedora (bash 5.3): steps, a breakpoint, the variables, Stop
+  async debugdistros() {
+    const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
+    try {
+      await setCode(page, LOOP3);
+      await page.run(`document.querySelector('#lines .ln:nth-child(4)').click()`);
+      for (const id of ["alpine", "fedora"]) {
+        await pickD(page, id);
+        await runs(page, id, 120000);
+        await dbgRound(page, id);
+      }
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // while a distro starts, Debug is off like the picker; it is back after a failed start, and the distro started then has the debugger
+  async debugfail() {
+    if (LIVE) return "SKIPPED: needs a server that refuses an image";
+    const { fedora } = JSON.parse(readFileSync(root + "dist/site/version.json", "utf8")).images;
+    const s = await site(true, {}, (url) => (url.includes(fedora) ? sleep(3000).then(() => 404) : null)), page = await openPage("about:blank", { width: 1440, height: 900 });
+    try {
+      await page.send("Page.addScriptToEvaluateOnNewDocument", { source: "delete Navigator.prototype.serviceWorker" });
+      await page.send("Page.navigate", { url: s.url });
+      await page.wait("window.T && T.ready && T.screen().endsWith('⇒') && T.dbg().installed", 90000);
+      await setCode(page, LOOP3);
+      await page.run(`document.querySelector('#lines .ln:nth-child(4)').click()`);
+      await pickD(page, "fedora");
+      await page.wait(`[...document.querySelectorAll("#distros button")].every((b) => b.disabled) && document.getElementById("debug").disabled`, 3000)
+        .catch(async () => { throw new Error("while Fedora starts, Debug is not off: disabled=" + await page.run(`document.getElementById("debug").disabled`)); });
+      await page.wait(`document.getElementById("notice-text").textContent.includes("Fedora could not be started") && !document.querySelector("#distros button:disabled")`, 60000);
+      assert(!(await page.run(`document.getElementById("debug").disabled`)), "after the failed start Debug stayed off");
+      await pickD(page, "debian");
+      await runs(page, "debian", 120000);
+      await dbgRound(page, "debian after a failed start");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // the band on a phone: the distro menu, Debug, Run, Stop, Settings and Help, each at least 42 px high and on the screen,
+  // at 390 and 360 px, in both looks, idle and in a session. The pictures are for the owner's look at the band's rows
+  async debugbands() {
+    const s = await site(), page = await openPage("about:blank", { width: 390, height: 844 });
+    const fits = (what) => page.run(`JSON.stringify(["distro", "debug", "run", "stop", "settings-btn", "help-btn"].map((id) => { const el = document.getElementById(id), r = el.getBoundingClientRect();
+      return r.height >= 42 && r.left >= 0 && r.right <= innerWidth + 0.5 && el.offsetParent ? "" : id + " " + Math.round(r.left) + "-" + Math.round(r.right) + " x" + Math.round(r.height); }).filter(Boolean)
+      .concat(document.documentElement.scrollWidth > innerWidth ? ["page " + document.documentElement.scrollWidth] : []))`).then(JSON.parse).then((bad) => assert(!bad.length, `${what}: ${bad.join(", ")}`));
+    try {
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      for (const [w, h] of [[390, 844], [360, 640]]) {
+        await page.size(w, h, true);
+        await page.send("Page.navigate", { url: s.url });
+        await page.wait("window.T && T.ready && T.screen().endsWith('⇒') && T.dbg().installed", 90000);
+        await setCode(page, LOOP3);
+        for (const look of ["b", "a"]) {
+          if (look === "a") { await page.run(`setLook("a")`); await page.wait(`[...document.fonts].some((f) => f.family.includes("Martian Mono") && f.status === "loaded")`, 10000); }
+          await page.run(painted);
+          await fits(`${w}x${h} ${look}, idle`);
+          await page.shot(shots + `band-${w}x${h}-${look}-idle.png`);
+          await tap(page, "debug");
+          await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 2`, 30000);
+          await page.run(painted);
+          await fits(`${w}x${h} ${look}, in a session`);
+          await page.shot(shots + `band-${w}x${h}-${look}-session.png`);
+          await tap(page, "debug"); await dbgWait(page, `T.dbg().state === "ended"`, 15000);
+          await tap(page, "debug"); await dbgWait(page, `T.dbg().state === "off"`, 5000);
+        }
+        await page.run(`setLook("b")`);
+      }
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
   // the picker: typed text and a file just made in the terminal come along at once, the old Linux stops, the terminal
   // starts empty, a second click while one is answered starts nothing, a running program makes the page ask, the choice is kept
   async switch() {
@@ -2102,7 +2205,7 @@ const SCENARIOS = {
   // the switch; awaited while the old Linux still runs
   async hook() {
     const s = await site();
-    const page = await rewritten(s.url, "app.js", ["async function beforeSwitch() {}", "async function beforeSwitch() { return window.hook?.(); }"]);
+    const page = await rewritten(s.url, "app.js", ["async function beforeSwitch() { await debug.end(late); }", "async function beforeSwitch() { await debug.end(late); return window.hook?.(); }"]);
     try {
       await page.run("window.calls = 0; window.hook = () => { calls++; }");
       await type(page, "sleep 300\r"); await sleep(500);
@@ -2230,6 +2333,24 @@ const pressKey = async (page, key, code, text) => { for (const type of [text ? "
 const dbgWait = (page, cond, ms) => page.wait(cond, ms).catch(async (e) => {
   throw new Error(`${e.message}\nT.dbg(): ${await page.run("JSON.stringify(T.dbg())")}\nstatus: ${await state(page)}\nterminal: ${(await page.run("T.screen()")).slice(-600)}`);
 });
+const LOOP3 = "#!/bin/bash\ntotal=0\nfor n in 1 2 3; do\n  total=$((total + n))\ndone\necho \"total=$total\"\n";
+/** One session of LOOP3 (a breakpoint on line 4) on the Linux that runs: Next line, Continue to the breakpoint twice
+ *  (the variables as they are there), Stop debugging; it ends looked back at */
+async function dbgRound(page, what) {
+  await click(page, "debug");
+  await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 2`, 30000).catch((e) => { throw new Error(`${what}: ${e.message}`); });
+  await click(page, "dbg-next");
+  await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 3`, 15000);
+  const total = async () => (await dbgView(page)).rows.find((r) => r.name === "total")?.value;
+  for (const want of ["0", "1"]) {
+    await click(page, "dbg-cont");
+    await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4 && T.dbg().rows.some((r) => r.name === "total" && r.value === "${want}")`, 15000)
+      .catch(async (e) => { throw new Error(`${what}: at the breakpoint total is not ${want} but ${await total()}: ${e.message}`); });
+  }
+  await click(page, "debug");      // Stop debugging
+  await dbgWait(page, `T.dbg().state === "ended"`, 15000);
+  await page.wait("T.screen().endsWith('⇒')", 10000);
+}
 
 const want = process.argv.slice(2).filter((a) => a !== "all");
 let failed = 0;

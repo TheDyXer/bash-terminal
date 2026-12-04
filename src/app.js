@@ -730,6 +730,7 @@ function showPicker() {
   }
   const menu = $("distro");
   menu.value = chosen; menu.disabled = !!starting; menu.setAttribute("aria-busy", !!starting);
+  $("debug").disabled = !!starting;      // its Linux is not there yet (debug-page.js leaves F8 alone meanwhile)
 }
 $("distros").addEventListener("click", (e) => { const b = e.target.closest("button[data-d]"); if (b) switchTo(b.dataset.d); });
 // The menu: a change switches at once only when a press of a pointer on the menu came last (a mouse, or a touch,
@@ -757,8 +758,9 @@ $("distro").addEventListener("change", (e) => {
 });
 $("distro").addEventListener("blur", (e) => { if (e.target.value !== chosen && !starting) { unwait(); showPicker(); } });
 
-// a debug session is ended here, after the question and before its Linux goes (the debugger fills this in); false stops the switch
-async function beforeSwitch() {}
+// a debug session is ended here, after the question and before its Linux goes, with the limit of every wait for the old
+// Linux; one that ended and is only looked back at closes. false would stop the switch
+async function beforeSwitch() { await debug.end(late); }
 /** The one switch, from a button or the menu. A program in the terminal: asked first, and No changes nothing and
  *  calls nothing. Then typed text into the store, the old Linux stopped, the chosen one started with the project
  *  from the page's copy. */
@@ -768,7 +770,7 @@ async function switchTo(id) {
   picking = true;
   try {
     // a Linux that does not say whether a program runs is asked about as if one did
-    if (shell && (await late(shell.busy().catch(() => false), true)) && !(await ask(`A program is running in the terminal. Start ${distro.name} anyway? The program is stopped.`, `Start ${distro.name}`))) return showPicker();
+    if (shell && (debug.on() || (await late(shell.busy().catch(() => false), true))) && !(await ask(`A program is running in the terminal. Start ${distro.name} anyway? The program is stopped.`, `Start ${distro.name}`))) return showPicker();
     if ((await beforeSwitch()) === false) return showPicker();
     const keys = $("distros").contains(document.activeElement);
     chosen = starting = id;

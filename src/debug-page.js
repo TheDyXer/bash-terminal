@@ -22,24 +22,30 @@ const disable = (el, yes) => (yes ? el.setAttribute("aria-disabled", "true") : e
 
 /** app: { pty(), run(debug) -> Promise of true once the command is typed (after Run's flush), say(text, kind), open(path), current() -> path,
  *         text(path) -> string | undefined, state() -> bash.v2's object (bps is kept in it), save() }
- *  -> { start(vm), on() -> a session runs, view() -> what T.dbg() gives, follow(from, to | null), prune(), ran(), end() -> Promise } */
+ *  -> { start(vm), on() -> a session runs, view() -> what T.dbg() gives, follow(from, to | null), prune(), ran(), end(wait) -> Promise } */
 export function createDebug(app) {
   let dbg = null, installed = false, begin, files = null, setting = null, auto = 0, again = false;
-  const linux = new Promise((ok) => (begin = ok));      // the vm, once start(vm) has run: a Debug pressed before waits for it
-  /** The two files into the Linux and the channel up. Shared while it runs; after a failure the next Debug tries again. */
+  let linux = new Promise((ok) => (begin = ok));      // the vm, once start(vm) has run: a Debug pressed before waits for it
+  /** The two files into the Linux and the channel up. Shared while it runs; after a failure the next Debug tries again.
+   *  A set-up for a Linux that another start replaced meanwhile installs nothing more and fails. */
   function setup() {
-    return (setting ??= (async () => {
-      const vm = await linux;
+    const at = linux, gone = () => { if (at !== linux) throw new Error("another Linux started"); };
+    const p = (setting ??= (async () => {
+      const vm = await at;
       // the set-up's own limit: a download that never ends is given up, and the next Debug fetches again. The names
       // carry a hash, so the browser's cache serves them; only a try after one that failed or was given up skips it
       // (no-store), so that it does not wait behind the one still hanging
       files ??= await Promise.all(["debug-hook.sh", "debug-cmd.sh"].map((f) => fetch(new URL(f, import.meta.url), { signal: AbortSignal.timeout(START_MS), cache: again ? "no-store" : "default" })
         .then((r) => { if (!r.ok) throw new Error(f + ": " + r.status); return r.text(); })));
-      dbg ??= new Debugger(vm, { hook: files[0], cmd: files[1] }, { start: onStart, stop: onStop, end: onEnd, lost: channelLost });
-      await dbg.ensure();
+      gone();
+      // the events of a Debugger whose Linux was replaced are nobody's
+      const d = (dbg ??= new Debugger(vm, { hook: files[0], cmd: files[1] }, { start: (e) => d === dbg && onStart(e), stop: (x) => d === dbg && onStop(x), end: (e) => d === dbg && onEnd(e), lost: () => d === dbg && channelLost() }));
+      await d.ensure();
+      gone();
       installed = true; draw();
       if ($("state").textContent === NO_START) app.say("");      // a Debug given up before: it is set up now after all
-    })().catch((e) => { again = true; throw e; }).finally(() => { setting = null; }));
+    })().catch((e) => { again = true; throw e; }).finally(() => { if (setting === p) setting = null; }));
+    return p;
   }
   setup().catch(() => {});      // at boot: said when Debug is pressed
   // the channel ended (killed, or the Linux ends it at once): put back by itself once per Debug. After that the next
@@ -223,7 +229,7 @@ export function createDebug(app) {
   let starting = false, begun = () => {};      // begun: the session's start came
   async function debug() {
     if (on()) return stop();
-    if (starting) return;      // one start at a time: a second click or F8 does nothing
+    if (starting || $("debug").disabled) return;      // one start at a time: a second click or F8 does nothing; nor while a Linux starts
     if (!app.pty()) return app.run(true);      // it says the Linux is not up
     starting = true; auto = 0;
     app.say(STARTING);
@@ -312,17 +318,23 @@ export function createDebug(app) {
   }
 
   return {
-    /** at boot, once the terminal is open: the two files into the Linux and the channel */
-    start: (vm) => begin(vm),
+    /** every start of a Linux (the page's first, a switch): the two files into it and the channel. The Linux before is
+     *  gone: its Debugger and any set-up for it are dropped; breakpoints belong to the files and stay */
+    start(vm) {
+      if (begin) { begin(vm); begin = null; return; }      // the first: the set-up started at boot waits for it
+      linux = Promise.resolve(vm); dbg = null; setting = null; installed = false; auto = 0;
+      setup().catch(() => {});
+    },
     on,
     follow,
     /** after a look at ~/project and after a file is written: a file gone loses its breakpoints, a file its lines past its end */
     prune() { if (pruneBps(bps(), app.text)) app.save(); },
     /** Run typed its command: an ended session's panel and look-back go (a refused Run leaves them) */
     ran() { if (s?.over) close(); },
-    /** For the distro switch: ends a running session (Stop) and resolves once its end is in; the panel closes. */
-    async end() {
-      if (on()) await stop();
+    /** For the distro switch: ends a running session (Stop) and resolves once its end is in, or once wait(Stop) gives
+     *  up (the Linux goes anyway); the panel closes. */
+    async end(wait = (p) => p) {
+      if (on()) await wait(stop());
       if (on()) onEnd({ sess: s.sess, status: null });      // Stop failed: the Linux goes anyway
       close();
     },
