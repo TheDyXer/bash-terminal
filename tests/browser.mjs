@@ -92,8 +92,8 @@ const SCENARIOS = {
       // the example's two files are both there, and everything of the project before is gone, names the page does not handle too
       await type(page, "touch .env 'a b.txt'; echo touched-$((6 * 7))\r"); await shows(page, "touched-42");
       await example(page, "lib");
-      await sleep(900);
-      await type(page, "clear; ls -A ~/project\r");
+      // the example's files are written after the folder was emptied: once both are there, the emptying is done
+      await type(page, "until [ -f ~/project/lib.sh ] && [ -f ~/project/main.sh ]; do sleep 0.2; done; clear; ls -A ~/project\r");
       await shows(page, "lib.sh  main.sh");
       assert(!/bugs\.sh|script\.sh|\.env|a b\.txt/.test((await page.run("T.screen()")).split("ls -A ~/project").pop()), "files of the project before are still in ~/project");
       await click(page, "run");
@@ -162,7 +162,7 @@ const SCENARIOS = {
     const s = await site(), page = await ready(s.url);
     try {
       await type(page, "echo hi > made.txt; mkdir lib; echo x > lib/a.sh; head -c 2000000 /dev/urandom > big.bin; printf 'a\\0b' > bin.dat\r");
-      await page.wait(`T.tree().some((e) => e.path === "made.txt") && T.tree().some((e) => e.path === "big.bin")`, 8000);
+      await page.wait(`T.tree().some((e) => e.path === "made.txt") && T.tree().some((e) => e.path === "big.bin" && e.grey === "size")`, 8000);      // listed while it is written, it is not grey yet
       const t = await page.run("JSON.stringify(T.tree())");
       const of = (p) => JSON.parse(t).find((e) => e.path === p);
       assert(of("lib").dir && of("lib/a.sh") && !of("made.txt").grey, "the tree does not show the folder as it is: " + t);
@@ -244,8 +244,12 @@ const SCENARIOS = {
       await second.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
       assert(await second.run(`!document.getElementById("notice").hidden && document.getElementById("notice-text").textContent === "This project is open in another tab. What you change here is not kept."`), "the second tab does not say that it keeps nothing");
       assert(await second.run(`T.tree().some((e) => e.path === "first.txt")`), "the second tab did not start from the stored project");
+      const saved = await first.run(`localStorage.getItem("bash.v2")`);
       await example(second, "lib");
       await second.wait(`T.tree().some((e) => e.path === "main.sh")`, 8000);
+      await second.run(`document.querySelector('#files [data-path="lib.sh"]').click()`);
+      await second.wait(`document.querySelector('#tabs .on .nm').textContent === "lib.sh"`);
+      assert((await first.run(`localStorage.getItem("bash.v2")`)) === saved, "the second tab wrote over the first tab's open files");
       await first.run("location.reload()");
       await first.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000);
       await first.wait(`T.tree().some((e) => e.path === "first.txt")`, 8000);
@@ -264,6 +268,40 @@ const SCENARIOS = {
       assert((await first.run(`document.getElementById("src").value`)) === "a\n", "the tab that was open is not open");
       assert((await first.run(`localStorage.getItem("bash.v1")`)) === null, "version 1's copy is still there");
     } finally { await first.close(); s.close(); }
+  },
+  // a part of ~/project that cannot be read: the line says so as long as it holds, also after the visitor typed
+  async unreadable() {
+    const s = await site(), page = await ready(s.url);
+    const UNREADABLE = "~/project cannot be read in the terminal: your files here were kept";
+    try {
+      await type(page, "mkdir -m 000 d\r");
+      await page.wait(`document.getElementById("state").textContent === ${JSON.stringify(UNREADABLE)}`, 8000);
+      await setCode(page, "echo typed-$((2 + 3))\n");
+      await page.wait(`document.getElementById("state").textContent !== ${JSON.stringify(UNREADABLE)}`, 8000);      // typing took the line away
+      await type(page, "until grep -q typed ~/project/script.sh; do sleep 0.2; done; echo written-$((1 + 1))\r"); await shows(page, "written-2");
+      await page.wait(`document.getElementById("state").textContent === ${JSON.stringify(UNREADABLE)}`, 8000);
+      await type(page, "chmod 755 d\r");
+      await page.wait(`document.getElementById("state").textContent !== ${JSON.stringify(UNREADABLE)} && T.tree().some((e) => e.path === "d" && e.dir)`, 8000);
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // a write into the Linux fails: Run does not run the older text, and runs again once the write works
+  async runrefuses() {
+    const s = await site(), page = await ready(s.url);
+    try {
+      await setCode(page, "echo ran-$((6 * 7))\n");
+      await type(page, "until grep -q ran ~/project/script.sh; do sleep 0.2; done; chmod 444 script.sh; echo locked-$((1 + 1))\r"); await shows(page, "locked-2");
+      await setCode(page, "echo ran-$((6 * 8))\n");
+      await page.wait(`document.getElementById("state").textContent.startsWith("Could not write script.sh into the Linux:")`, 8000);
+      await click(page, "run");
+      await page.wait(`document.getElementById("state").textContent === "Could not write script.sh into the Linux: not run"`, 8000);
+      assert(!(await page.run("T.screen()")).includes("bash script.sh"), "Run typed the command although the text was not written");
+      await type(page, "chmod 644 script.sh; echo open-$((1 + 1))\r"); await shows(page, "open-2");
+      await setCode(page, "echo ran-$((6 * 9))\n");
+      await click(page, "run");
+      await shows(page, "ran-54");
+      clean(page);
+    } finally { await page.close(); s.close(); }
   },
   // the tree by keyboard: a folder, a file in it, rename, delete
   async treekeys() {

@@ -27,6 +27,7 @@ const count = (name) => { try { window.umami?.track(name); } catch { /* a blocke
 // ---------- state ----------
 // files: the browser's copy of ~/project (path -> text, or null for a folder), what the store holds.
 // known: a file as the page last read or wrote it in the Linux ({ size, mtime, seen }); dirty: typed, not yet written there.
+let keeps = true;      // false in a tab that did not get the lock: it leaves bash.v2 to the tab that keeps the project
 let st = { open: [], cur: "", bottom: 0, closed: [] };      // kept as bash.v2; closed: the folders closed in the tree
 let store = null, files = new Map();
 const known = new Map(), dirty = new Set();
@@ -44,7 +45,7 @@ const tree = createTree($("files"), { open: openPath, create: newItem, rename: r
 const under = (p, root) => p === root || p.startsWith(root + "/");      // the path is root or inside it
 const moved = (p, from, to) => (under(p, from) ? to + p.slice(from.length) : p);
 
-function saveState() { try { localStorage.setItem(STATE, JSON.stringify(st)); } catch { /* storage full or off: the tabs stay as they are */ } }
+function saveState() { if (!keeps) return; try { localStorage.setItem(STATE, JSON.stringify(st)); } catch { /* storage full or off: the tabs stay as they are */ } }
 function setState(text, kind) { if ($("state").textContent !== text) $("state").textContent = text; $("state").dataset.kind = kind || "idle"; }
 function chip(text, kind) { $("engine").textContent = text; $("engine").dataset.kind = kind; }
 function notice(text, reload) { $("notice-text").textContent = text; $("notice-do").hidden = !reload; $("notice").hidden = false; }
@@ -83,7 +84,7 @@ async function loadProject() {
   if (!(await firstTab())) {
     store = await openStore({ open() { throw new Error("another tab keeps the project"); } });      // memory only
     for (const [p, t] of files) store.put(p, t);
-    warned = true;
+    warned = true; keeps = false;
     notice("This project is open in another tab. What you change here is not kept.");
   }
   let saved = null;
@@ -126,11 +127,16 @@ async function writeOut(path) {
   } catch (e) { say(`${failed} ${e && e.message || e}`, "err"); }
 }
 /** The Linux gets the files. known then holds them as they are there, before the terminal can change them: a file
- *  typed in from now on, and changed in the terminal too, is a clash; one only typed in is not. -> the listing after */
-async function restore(list) {
-  await shell.restore(list);
-  const found = await shell.list(), sent = new Map(list.map((f) => [f.path, f.text]));
-  for (const e of found.entries) if (!e.dir && typeof sent.get(e.path) === "string") known.set(e.path, { size: e.size, mtime: e.mtime, seen: found.now });
+ *  typed in from now on, and changed in the terminal too, is a clash; one only typed in is not. -> the listing after
+ *  onlyNew: what is there by then stays (shell.restore). A file whose listed size is not the page's text's was not
+ *  written by the page: it keeps the known it had, so the next look reads it (or calls it a clash when typed in). */
+async function restore(list, onlyNew = false) {
+  await shell.restore(list, onlyNew);
+  const found = await shell.list(), sent = new Map(list.map((f) => [f.path, f.text])), bytes = new TextEncoder();
+  for (const e of found.entries) {
+    const t = sent.get(e.path);
+    if (!e.dir && typeof t === "string" && e.size === bytes.encode(t).length) known.set(e.path, { size: e.size, mtime: e.mtime, seen: found.now });
+  }
   folder = found.id;
   return found;
 }
@@ -140,7 +146,7 @@ async function restore(list) {
 async function putBack(found) {
   const listed = new Set(found.entries.map((e) => e.path));
   const back = [...files].filter(([p]) => !listed.has(p)).map(([path, t]) => ({ path, text: t }));
-  const after = await restore(back);
+  const after = await restore(back, true);      // the terminal may be filling the folder right now: nothing there is overwritten
   missing = false;
   if (back.length) say(PUT_BACK); else if (note === MISSING) say("");
   return after;
@@ -173,7 +179,7 @@ async function look() {
     if (missing || found.id !== folder) found = await putBack(found);
   } catch (e) {      // nothing here changes: a folder that cannot be listed never means "these files were deleted"
     if (e && e.missing) { if (!missing) { missing = true; say(MISSING); } }
-    else if (!unreadable) { unreadable = true; say(UNREADABLE); }
+    else { unreadable = true; if (!note) say(UNREADABLE); }      // said again while it holds; another note is never covered
     return;
   }
   if (unreadable) { unreadable = false; if (note === UNREADABLE) say(""); }
@@ -490,7 +496,7 @@ $("src").addEventListener("input", () => {
   if (!p || ta.value === text()) return;
   files.set(p, ta.value); dirty.add(p); lines = countLines(ta.value);
   marks.delete(p);    // bash's messages no longer match this text
-  note = "";          // the visitor has moved on from what the last look said
+  if (note) { note = ""; settle(); }      // the visitor has moved on from what the last look said: the line says so at once
   paint(); followCaret(); later();
 });
 document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });      // the tab may be going away

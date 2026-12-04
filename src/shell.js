@@ -120,13 +120,18 @@ mkdir -p -- "$1" && mv -- "$2" "$3"`, [PROJECT, parent(to), from, to]));
     return this.#queued(() => this.#sh('mkdir -p -- "$0/$1"', [PROJECT, path]));
   }
 
-  /** A fresh Linux gets the project: files: [{ path, text }] where text === null means a folder. Folders first. */
-  async restore(files) {
+  /** A fresh Linux gets the project: files: [{ path, text }] where text === null means a folder. Folders first.
+   *  onlyNew: a path that is there when its own write runs (a file, a folder, a link) is left as it is, never
+   *  truncated: the terminal may be filling the folder at the same time (a put-back). */
+  async restore(files, onlyNew = false) {
     // checked and copied as they are now, not when the queue gets here
     const list = files.map((f) => ({ path: ok(f.path), text: f.text === null ? null : text(f.path, f.text) }));
+    const free = (n) => (onlyNew ? `[ -e "$0/$${n}" ] || [ -L "$0/$${n}" ] || ` : "");
+    // set -C: a file that appears between the test and the write makes the write fail, not truncate it
+    const write = onlyNew ? '(set -C; cat > "$0/$2")' : 'cat > "$0/$2"';
     return this.#queued(async () => {
-      for (const f of list) if (f.text === null) await this.#sh('mkdir -p -- "$0/$1"', [PROJECT, f.path]);
-      for (const f of list) if (f.text !== null) await this.#sh('mkdir -p -- "$0/$1" && cat > "$0/$2"', [PROJECT, parent(f.path), f.path], f.text);
+      for (const f of list) if (f.text === null) await this.#sh(`${free(1)}mkdir -p -- "$0/$1"`, [PROJECT, f.path]);
+      for (const f of list) if (f.text !== null) await this.#sh(`mkdir -p -- "$0/$1" && { ${free(2)}${write}; }`, [PROJECT, parent(f.path), f.path], f.text);
     });
   }
 
