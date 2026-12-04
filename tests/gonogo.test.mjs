@@ -82,8 +82,17 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
       await until(() => plain(screen()).trimEnd().endsWith("⇒"), Math.max(0, 60000 - (Date.now() - t0))).catch((e) => { throw new Error(`${d.id}: no prompt within 60 s of the start: ${e.message}`); });
       const promptMs = Date.now() - t0, boot = sent();
       // the last line as the terminal shows it: after a \r (readline redraws the prompt) the text overwrites what was there
-      const last = plain(screen()).trimEnd().split("\n").pop().split("\r").reduce((s, part) => part + s.slice(part.length), "").trimEnd();
+      const lastLine = (s) => plain(s).trimEnd().split("\n").pop().split("\r").reduce((s, part) => part + s.slice(part.length), "").trimEnd();
+      const last = lastLine(screen());
       assert.equal(last, "~/project ⇒", `${d.id}: the prompt is not unkernel's "~/project ⇒" (kw-prompt.sh); its last line is ${JSON.stringify(last)}`);
+      // a nested bash (interactive, not a login shell) typed into the terminal shows the same prompt; then back
+      const nest = seen.length, prompted = (at) => () => /[⇒$#]$/.test(plain(seen.slice(at)).trimEnd());
+      await pty.write("bash\n");
+      await until(prompted(nest), 20000).catch((e) => { throw new Error(`${d.id}: a nested \`bash\` typed into the terminal showed no prompt: ${e.message}`); });
+      assert.equal(lastLine(seen.slice(nest)), "~/project ⇒", `${d.id}: a nested \`bash\` does not show "~/project ⇒"; its last line is ${JSON.stringify(lastLine(seen.slice(nest)))}`);
+      const back = seen.length;
+      await pty.write("exit\n");
+      await until(prompted(back), 20000).catch((e) => { throw new Error(`${d.id}: \`exit\` from the nested bash gave no prompt: ${e.message}`); });
       // sudo as a visitor meets it: typed into the terminal's bash
       const mark = seen.length;
       await pty.write("sudo -n true; echo rc=$?\n");

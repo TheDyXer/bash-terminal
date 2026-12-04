@@ -9,7 +9,7 @@ import { local, packageList, printable, stagedTar } from "../image/guards.mjs";
 test("local: this PC, the LAN and anything that is not a dotted quad are refused; the internet is not", () => {
   for (const ip of ["0.0.0.0", "10.1.2.3", "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1",
     "100.127.255.255", "198.18.0.1", "198.19.255.255", "224.0.0.1", "255.255.255.255", "::1", "fe80::1", "fc00::1", "::ffff:192.168.1.1",
-    "example.com", "192.168.1.1:80", "010.0.0.1", "1.2.3.4 ", "1.2.3.4\n", "", "x8.8.8.8",
+    "example.com", "192.168.1.1:80", "010.0.0.1", "012.0.0.1", "1.2.3.4 ", "1.2.3.4\n", "", "x8.8.8.8",
     // what inet_aton reads as 127.0.0.1, and quads that are not canonical
     "0177.0.0.1", "0x7f.0.0.1", "127.1", "8.8.8.08", "8.8.8.256", "8.8.8.1000"]) assert.equal(local(ip), true, JSON.stringify(ip));
   for (const ip of ["172.15.255.255", "172.32.0.1", "192.167.1.1", "100.63.255.255", "100.128.0.1", "198.17.0.1", "198.20.0.1", "8.8.8.8", "93.184.216.34",
@@ -73,4 +73,6 @@ test("stagedTar: ID.tar alone as a plain file, of at most the cap; a link, a har
 test("printable: the guest's text loses its control characters, keeps lines, tabs and other text", () => {
   assert.equal(printable("a\tb\nc ⇒ é"), "a\tb\nc ⇒ é");
   assert.equal(printable("\x1b]0;title\x07\x1b[2J\rx\x00\x7f\x9b31m"), "]0;title[2Jx31m");
+  // every control code, C0, DEL and C1, but tab and newline
+  for (let c = 0; c <= 0x9f; c++) if ((c < 0x20 || c >= 0x7f) && c !== 9 && c !== 10) assert.equal(printable("a" + String.fromCharCode(c) + "b"), "ab", `code 0x${c.toString(16)}`);
 });

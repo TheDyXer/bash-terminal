@@ -12,6 +12,7 @@ cracklib-2.10.3-2.fc45.aarch64
 crypto-policies-20260713-2.gitc42da77.fc45.noarch
 curl-8.21.0-6.fc45.aarch64
 cyrus-sasl-lib-2.1.28-37.fc45.aarch64
+diffutils-3.12-6.fc45.aarch64
 dnf5-5.4.6.0-3.fc45.aarch64
 dnf5-plugins-5.4.6.0-3.fc45.aarch64
 elfutils-libelf-0.196-1.fc45.aarch64
@@ -44,6 +45,7 @@ gnupg2-verify-2.4.9-18.fc45.aarch64
 gnutls-3.8.13-3.fc45.aarch64
 grep-3.12-4.fc45.aarch64
 gzip-1.14-4.fc45.aarch64
+hostname-3.25-5.fc45.aarch64
 ima-evm-utils-libs-1.6.2-12.fc45.aarch64
 json-c-0.18-9.fc45.aarch64
 keyutils-libs-1.6.3-8.fc45.aarch64

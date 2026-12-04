@@ -12,6 +12,9 @@ export const BUILDERS = {
 };
 
 const SHRC = "[ -r /usr/lib/kw/shrc ] && . /usr/lib/kw/shrc";
+// the shrc line appended to a system bashrc: after a last line without its newline it would vanish into that line
+const shrcTo = (f) => `[ -z "$(tail -c1 ${f})" ] || { echo "${f} does not end in a newline"; exit 1; }
+      echo '${SHRC}' >> ${f}`;
 
 export const RECIPES = {
   // unkernel's Debian (its kw init, the user, sudo, apt's baked lists and cache), plus tree
@@ -48,7 +51,7 @@ export const RECIPES = {
       sed -i "s|$ps1.*|    :  # the prompt is /etc/profile.d/kw-prompt.sh's|" $b
       [ "$(grep -c "^    :  # the prompt is" $b)" = 2 ]
       chroot $R useradd -m -u 1000 -U -G sudo,users -s /bin/bash user
-      echo '${SHRC}' >> $R/etc/bash.bashrc`,
+      ${shrcTo("$R/etc/bash.bashrc")}`,
     packages: "chroot $R dpkg-query -W",
     kw: true,
   },
@@ -66,13 +69,14 @@ export const RECIPES = {
     unpack: `mkdir -p /tmp/oci; tar -xJf /dl/Fedora-Container-Base-Generic-45-1.4.aarch64.oci.tar.xz -C /tmp/oci
       layer=$(ls -S /tmp/oci/blobs/sha256/* | sed -n 1p); tar -xpf "$layer" --xattrs --xattrs-include='*' -C $R; rm -rf /tmp/oci`,
     install: `chroot $R getent passwd 1000 || echo "no uid 1000 in the base"
-      chroot $R dnf -y -q install --setopt=install_weak_deps=False sudo tree procps-ng less which ncurses 2>&1 | tail -3
-      chroot $R rpm -q sudo tree procps-ng less which ncurses
+      chroot $R dnf -y -q install --setopt=install_weak_deps=False sudo tree procps-ng less which ncurses diffutils hostname 2>&1 | tail -3
+      chroot $R rpm -q sudo tree procps-ng less which ncurses diffutils hostname
       chroot $R dnf clean all >/dev/null
       chroot $R useradd -m -u 1000 -U -G wheel,users -s /bin/bash user
-      echo '${SHRC}' >> $R/etc/bashrc`,
-    // keys (gpg-pubkey) are not packages, and no epoch: the list's check wants a version that starts with a digit
-    packages: "chroot $R rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\\n' | grep -v '^gpg-pubkey-' | sort",
+      ${shrcTo("$R/etc/bashrc")}`,
+    // keys (gpg-pubkey-<key id, 8 hex, or since rpm 6 the fingerprint, 40 hex>-<8 hex>, no arch) are not packages, and
+    // no epoch: the list's check wants a version that starts with a digit
+    packages: "chroot $R rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\\n' | grep -Ev '^gpg-pubkey-[0-9a-f]{8}([0-9a-f]{32})?-[0-9a-f]{8}\\.\\(none\\)$' | sort",
     kw: true,
   },
   // Arch Linux ARM's own tarball (without its kernel, firmware and boot files: unkernel brings its own), brought up to
@@ -122,9 +126,8 @@ export const RECIPES = {
       [ "$(grep -c '^:  # the prompt is' $b)" = 1 ]
       chroot $R useradd -m -u 1000 -U -G wheel,users -s /bin/bash user
       p=$(awk -F: '$2 == "" || $2 ~ /^[^!*]/ { print $1 }' $R/etc/shadow); [ -z "$p" ] || { echo "accounts with a password or none: $p"; exit 1; }
-      # after /etc/bash.bashrc's own PS1 line (Arch's prompt in a nested bash); appended after a line without its newline it would vanish
-      [ -z "$(tail -c1 $R/etc/bash.bashrc)" ] || { echo "$R/etc/bash.bashrc does not end in a newline"; exit 1; }
-      echo '${SHRC}' >> $R/etc/bash.bashrc`,
+      # after /etc/bash.bashrc's own PS1 line (Arch's prompt in a nested bash)
+      ${shrcTo("$R/etc/bash.bashrc")}`,
     packages: "chroot $R pacman -Q",
     kw: true,
   },
@@ -138,7 +141,7 @@ export const RECIPES = {
       apk --root $R info -e bash tree curl doas-sudo-shim
       sed -i 's#^\\(user:.*:\\)/bin/sh$#\\1/bin/bash#' $R/etc/passwd
       grep -q '^user:.*:/bin/bash$' $R/etc/passwd
-      echo '${SHRC}' >> $R/etc/bash/bashrc`,
+      ${shrcTo("$R/etc/bash/bashrc")}`,
     packages: "apk --root $R --no-cache --no-network info -v | sort",      // without them, apk keeps its 0.5 MB index in the image
     kw: false,
   },

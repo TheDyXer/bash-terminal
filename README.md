@@ -44,12 +44,13 @@ node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 
 `image/build.mjs` makes `out/ID.erofs` from unkernel's own image (Debian 13 plus `tree`; Alpine 3.24 plus bash, tree
 and curl) or from the distro's own base (Ubuntu 26.04 LTS's `ubuntu-base`, plus sudo, tree, curl and unkernel's
-files; Fedora 45's container base, plus sudo, tree, ps, less, which, ncurses and unkernel's files; Arch Linux ARM's
-tarball brought up to the build day by `pacman -Syu`, plus sudo, tree, curl, less, which and unkernel's files): the distro's
-package manager installs into the tree inside an unkernel guest, so nothing it downloads runs on the build machine. On Windows the guest's folders have no `O_NOFOLLOW`: the build relies on the building user
-being unable to make symbolic links (Windows' default), so do not build with Developer Mode on or as an administrator.
-Every download is pinned by its SHA-256 in `image/recipes.mjs`, but the packages are not: they
-come from the distro's archive on the build day, checked by its signing keys (which come with the pinned base), so a
+files; Fedora 45's container base, plus sudo, tree, ps, less, which, ncurses, diff, hostname and unkernel's files;
+Arch Linux ARM's tarball brought up to the build day by `pacman -Syu`, plus sudo, tree, curl, less, which and
+unkernel's files): the distro's package manager installs into the tree inside an unkernel guest, so nothing it
+downloads runs on the build machine. On Windows the guest's folders have no `O_NOFOLLOW`: the build relies on the
+building user being unable to make symbolic links (Windows' default), so do not build with Developer Mode on or as an
+administrator. Every download is pinned by its SHA-256 in `image/recipes.mjs`, but the packages are not: they come
+from the distro's archive on the build day, checked by its signing keys (which come with the pinned base), so a
 rebuild is not byte-for-byte the same image. `image/packages/ID.txt` lists the packages and versions of the image
 built last, which is the one published. `image/rootfs/` (unkernel's files, laid into the images) is GPL-2.0-or-later,
 text in `image/rootfs/LICENSE`; `image/mkfs/` (unkernel's patch to mkfs.erofs and the script that builds it) is
@@ -95,7 +96,19 @@ grep Fedora-Container-Base-Generic-45-1.4.aarch64.oci.tar.xz Fedora-Container-45
 ```
 
 `fedora.gpg` holds several of Fedora's keys: `gpgv` must say `using RSA key 4F50A6114CD5C6976A7F1179655A4B02F577861E`
-and `Good signature`; the `SHA256 (...) =` hash `grep` prints is the pin.
+and `Good signature`; the `SHA256 (...) =` hash `grep` prints is the pin. The fingerprint page and the key file are on
+the same host, so check the key once from elsewhere too: on a Fedora system it is
+`/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary` (package `fedora-gpg-keys`); or fetch it by its fingerprint from
+a keyserver and use that file as the keyring for the same `gpgv` line:
+
+```
+K=4F50A6114CD5C6976A7F1179655A4B02F577861E
+G=$(mktemp -d)
+gpg --homedir $G --keyserver hkps://keyserver.ubuntu.com --recv-keys $K
+gpg --homedir $G --export $K > fedora-45.gpg
+gpg --show-keys --with-fingerprint fedora-45.gpg
+gpgv --keyring ./fedora-45.gpg Fedora-Container-45-1.4-aarch64-CHECKSUM
+```
 
 **Arch Linux ARM** (`ArchLinuxARM-aarch64-latest.tar.gz`, 829 MB): a detached signature of the tarball itself, by "Arch
 Linux ARM Build System <builder@archlinuxarm.org>", fingerprint `68B3537F39A313B3E574D06777193F152BDBE6A6` (rsa4096,

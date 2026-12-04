@@ -26,6 +26,7 @@ const MiB = 1048576, mib = (n) => (n / MiB).toFixed(1);
 const t0 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0)}s] ${s}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sdkLog = (m) => console.error(printable(String(m)));      // the SDK's own messages can carry the guest's text
 
 const ids = process.argv.length > 2 ? process.argv.slice(2) : DISTROS.map((d) => d.id);      // a distro taken out of DISTROS is neither built nor tested
 for (const id of ids) if (!RECIPES[id]) throw new Error(`no recipe "${id}" in image/recipes.mjs (it has: ${Object.keys(RECIPES).join(", ")})`);
@@ -53,7 +54,7 @@ async function stage(id, d, image, dir) {
   const got = await sha256(distro);
   if (got !== BUILDERS[d.builder].sha256) throw new Error(`${distro}: SHA-256 is ${got}, image/recipes.mjs pins ${BUILDERS[d.builder].sha256} for the builder "${d.builder}" (${BUILDERS[d.builder].image})`);
   const vm = await createKernel({
-    distro, net: publicOnly(id), memoryMiB: 3072,      // the new tree sits in the guest's RAM
+    distro, net: publicOnly(id), memoryMiB: 3072, log: sdkLog,      // the new tree sits in the guest's RAM
     mounts: {
       // root in the chroot can write wherever /out leads: only this build's empty folder, never out/tools (mkfs runs in WSL), out/dl or an image
       "/out": { fs: nodeFs(dir), requestTimeout: 0 },
@@ -92,9 +93,7 @@ async function stage(id, d, image, dir) {
         chmod 755 $R/usr/local/sbin/kw-init $R/usr/local/sbin/poweroff $R/usr/local/sbin/halt $R/usr/local/sbin/reboot
         chmod 440 $R/etc/sudoers.d/kw-user
         echo ${id} > $R/usr/lib/kw-distro; echo unkernel > $R/etc/hostname
-        printf '127.0.0.1\\tlocalhost\\n127.0.1.1\\tunkernel\\n::1\\tlocalhost ip6-localhost ip6-loopback\\n' > $R/etc/hosts
-        # no file in the new root that any user may write (one of ours laid early and not again keeps the checkout's 0777)
-        w=$(find $R -xdev -type f -perm -o+w | sed -n 1,20p); [ -z "$w" ] || { echo "files any user may write:"; echo "$w"; exit 1; }`);
+        printf '127.0.0.1\\tlocalhost\\n127.0.1.1\\tunkernel\\n::1\\tlocalhost ip6-localhost ip6-loopback\\n' > $R/etc/hosts`);
     }
     // the checks, each one a failed build if it fails; and what the image holds, for image/packages/ID.txt
     await sh(`echo ${image} > $R/usr/lib/kw-image
@@ -118,7 +117,12 @@ async function stage(id, d, image, dir) {
       # deepest first, one by one: busybox's umount (the Alpine builder) has no -R
       { grep " $R/" /proc/mounts || true; } | cut -d' ' -f2 | sort -r | while read -r m; do umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true; done
       if grep " $R/" /proc/mounts; then echo still mounted; exit 1; fi
-      rm -rf $R/tmp/* $R/var/tmp/* $R/var/log/*.log 2>/dev/null || true; du -sh $R`);
+      rm -rf $R/tmp/* $R/var/tmp/* 2>/dev/null || true; find $R/var/log -type f -delete 2>/dev/null || true
+      # nothing in the image that any user may write: no file, and no directory without the sticky bit (one of our
+      # files laid early and not again keeps the checkout's 0777); the names on the last line, which the log keeps
+      w=$(find $R -xdev \\( -type f -o -type d ! -perm -1000 \\) -perm -o+w | sed "s|^$R||")
+      [ -z "$w" ] || { echo "$(echo "$w" | wc -l) files or directories any user may write: $(echo "$w" | sed -n 1,10p | tr '\\n' ' ')"; exit 1; }
+      du -sh $R`);
     // The tar's order is the image's order: every directory, the boot set, then the rest by name.
     const first = +(await sh(`cd $R
       find . -mindepth 1 -type d | sort > /tmp/dirs
@@ -178,7 +182,7 @@ async function measure(id, image, img) {
       read(off, views) { let at = off; for (const v of views) { readSync(fd, v, 0, v.length, at); at += v.length; } reads.push([off, at - off]); },
       write() { throw new Error("the image is read-only"); },
     };
-    const vm = await createKernel({ distro: disk, memoryMiB: 512 });
+    const vm = await createKernel({ distro: disk, memoryMiB: 512, log: sdkLog });
     let seen = "", bootRead = 0;
     try {
       const pty = await vm.spawn(undefined, undefined, { cols: 100, rows: 30 });
@@ -214,7 +218,7 @@ async function measure(id, image, img) {
 }
 
 const day = new Date().toISOString().slice(0, 10).replaceAll("-", "");
-for (const id of ids) {
+async function build(id) {
   const d = RECIPES[id], image = `${id}-${day}`;
   const img = out + id + ".erofs", part = img + ".part", json = out + id + ".json", dir = out + "stage/" + id + "/";
   for (const f of [img, part, json]) rmSync(f, { force: true });
@@ -234,4 +238,6 @@ for (const id of ids) {
   writeFileSync(root + `image/packages/${id}.txt`, packages);
   log(`out/${id}.erofs ${mib(m.size)} MiB, a boot reads ${mib(m.bootRead)} MiB, prefetch ${mib(m.prefetch)} MiB`);
 }
+// an error's message can hold the guest's text (Node would print it raw)
+for (const id of ids) await build(id).catch((e) => { console.error(printable(String(e?.stack ?? e))); process.exit(1); });
 process.exit(0);      // the kernel's worker threads keep Node alive otherwise
