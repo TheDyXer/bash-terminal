@@ -43,7 +43,12 @@ export async function openPage(url, { width = 1366, height = 768 } = {}) {
       const t = await json(`http://127.0.0.1:${port}/json/new?about:blank`, "a new tab (/json/new)", { method: "PUT" });
       return { ...await connect(t, url), close: () => fetch(`http://127.0.0.1:${port}/json/close/${t.id}`) };
     },
-    async close() { page.ws.close(); proc.kill(); await sleep(300); rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); },
+    async close() {
+      page.ws.close(); proc.kill(); await sleep(300);
+      // Windows can hold a file of the closing browser a while longer (EPERM, EBUSY): a few more tries, then the
+      // folder is left in the temp directory, which is no fault of the page
+      try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.warn(`the browser's profile ${profile} was left behind: ${e.code || e.message}`); }
+    },
   };
 }
 
