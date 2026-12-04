@@ -9,9 +9,10 @@ import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createKernel, wispBackend } from "unkernel";
 import { createRelay } from "../proxy/server.mjs";
-import { Shell } from "../src/shell.js";
+import { PROJECT, Shell } from "../src/shell.js";
 import { DISTROS, idOf } from "../src/distros.js";
-import { examplesPass } from "./expect.mjs";
+import { EXAMPLES } from "../src/examples.js";
+import { EXPECT, examplesPass } from "./expect.mjs";
 
 const MiB = 1048576, mib = (n) => (n / MiB).toFixed(1);
 const ORIGIN = "http://gonogo.local";
@@ -35,6 +36,8 @@ test("idOf: os-release's ID, archarm is arch, anything else null", () => {
   assert.equal(idOf(""), null);
 });
 
+// a typo would otherwise test nothing and pass
+if (process.env.DISTRO && !DISTROS.some((d) => d.id === process.env.DISTRO)) throw new Error(`DISTRO=${process.env.DISTRO} is not in src/distros.js (it has: ${DISTROS.map((d) => d.id).join(", ")})`);
 for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.env.DISTRO)) {
   test(`${d.id}: go/no-go`, { timeout: 600000 }, async () => {
     const file = fileURLToPath(new URL(`../out/${d.id}.erofs`, import.meta.url));
@@ -78,8 +81,15 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
       pty.output.pipeTo(new WritableStream({ write: (b) => { seen += dec.decode(b, { stream: true }); } })).catch(() => {});
       await until(() => plain(screen()).trimEnd().endsWith("⇒"), Math.max(0, 60000 - (Date.now() - t0))).catch((e) => { throw new Error(`${d.id}: no prompt within 60 s of the start: ${e.message}`); });
       const promptMs = Date.now() - t0, boot = sent();
-      const last = plain(screen()).trimEnd().split("\n").pop();
-      assert.ok(last.endsWith("~/project ⇒"), `${d.id}: the prompt is not unkernel's "~/project ⇒" (kw-prompt.sh); its last line is ${JSON.stringify(last)}`);
+      // the last line as the terminal shows it: after a \r (readline redraws the prompt) the text overwrites what was there
+      const last = plain(screen()).trimEnd().split("\n").pop().split("\r").reduce((s, part) => part + s.slice(part.length), "").trimEnd();
+      assert.equal(last, "~/project ⇒", `${d.id}: the prompt is not unkernel's "~/project ⇒" (kw-prompt.sh); its last line is ${JSON.stringify(last)}`);
+      // sudo as a visitor meets it: typed into the terminal's bash
+      const mark = seen.length;
+      await pty.write("sudo -n true; echo rc=$?\n");
+      await until(() => /[\r\n]rc=\d+/.test(plain(seen.slice(mark))), 20000).catch((e) => { throw new Error(`${d.id}: \`sudo -n true\` typed into the terminal never finished: ${e.message}`); });
+      const rc = /[\r\n]rc=(\d+)/.exec(plain(seen.slice(mark)))[1];
+      assert.equal(rc, "0", `${d.id}: \`sudo -n true\` typed into the terminal gave rc=${rc}; the terminal showed:\n${plain(seen.slice(mark))}`);
       // an image of 16 MiB or less is fetched whole; the SDK's first request (256 KiB, for the header) comes on top,
       // since its prefetch starts at byte 0 again. A larger one: 12 MiB, that request included.
       const most = size <= 16 * MiB ? size + 256 * 1024 : 12 * MiB;
@@ -98,9 +108,16 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
       assert.ok(+bash >= 5, `${d.id}: bash must be 5 or newer, its major version is ${JSON.stringify(bash)}`);
       await examplesPass(vm, shell).catch((e) => { throw new Error(`${d.id}: an example does not do what it says: ${e.message}`, { cause: e }); });
       await expect("curl -s -o /dev/null -w '%{http_code}' https://example.com/", "200", `https://example.com/ through the relay is not 200 (relay: ${refused()})`);
+      // the net example, which tests/shell.test.mjs can only syntax-check (it has no relay), run for real
+      await shell.restore(EXAMPLES.find((x) => x.id === "net").files.map((f) => ({ path: f.name, text: f.text })));
+      const net = await vm.exec("bash", [EXPECT.net.file], { cwd: PROJECT });
+      assert.ok(net.exitCode === 0 && net.stderr === "" && EXPECT.net.out.test(net.stdout), `${d.id}: the net example through the relay is not what it says it prints: ${said(net)} (relay: ${refused()})`);
 
+      // an image that already has the program would pass without installing anything
+      assert.equal(await sh(`command -v ${d.probe} || true`), "", `${d.id}: the image already has ${d.probe}, so \`${d.install}\` proves nothing`);
       const t = Date.now();
-      const code = await sh(`${d.install} >/tmp/install.log 2>&1; echo $?`), installMs = Date.now() - t;
+      // in braces: an install line of two commands (Ubuntu's `apt update && apt install`) goes to the log as a whole
+      const code = await sh(`{ ${d.install}; } >/tmp/install.log 2>&1; echo $?`), installMs = Date.now() - t;
       assert.equal(code, "0\n", `${d.id}: \`${d.install}\` failed (exit ${code.trim()}) after ${installMs} ms; the end of its output:\n${await sh("tail -5 /tmp/install.log")}\nrelay: ${refused()}`);
       assert.ok(installMs < 240000, `${d.id}: \`${d.install}\` took ${installMs} ms, more than 240 s`);
       const probe = await sh(`command -v ${d.probe}`);

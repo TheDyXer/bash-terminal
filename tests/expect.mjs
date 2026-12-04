@@ -11,6 +11,8 @@ export const EXPECT = {
   arrays: { file: "arrays.sh", out: /^There are 4 fruits, the first is apple\.\n0: APPLE \(5 letters\) starts with a\n1: BANANA \(6 letters\) has 'an' in it\n2: CHERRY \(6 letters\) is something else\n3: DATE \(4 letters\) is something else\nhello bash\nhello\nAnna is 31\nBen is 27\n$/ },
   files: { file: "report.sh", out: /^Lines in people\.txt: 4\n--- sorted by age\nDani,19,Subotica\nBen,27,Budapest\nAnna,31,Szeged\nCsilla,45,Szeged\n--- from Szeged\nAnna\nCsilla\n--- line by line\nAnna \(31\) lives in Szeged\nBen \(27\) lives in Budapest\nCsilla \(45\) lives in Szeged\nDani \(19\) lives in Subotica\nAges added up: 122\n--- a new file\n +1 Budapest\n +1 Subotica\n +2 Szeged\n$/ },
   lib: { file: "main.sh", out: /^\[\d\d:\d\d:\d\d\] a script made of two files\n\[\d\d:\d\d:\d\d\] the sum of 2 and 3 is 5\n$/ },
+  // run only where there is a relay: tests/gonogo.test.mjs
+  net: { file: "net.sh", out: /^Asking https:\/\/example\.com\/ \.\.\.\nThe server answered 200, and the page has \d+ bytes\.\nIts title:\nExample Domain\n$/ },
 };
 
 const said = (r) => `exit ${r.exitCode}, stdout ${JSON.stringify(r.stdout)}, stderr ${JSON.stringify(r.stderr)}`;
@@ -28,7 +30,7 @@ export async function examplesPass(vm, shell) {
       const r = await vm.exec("bash", ["bugs.sh"], { cwd: PROJECT });
       assert.match(r.stderr, /ambiguous redirect/, `bug: no "ambiguous redirect" at run time: ${said(r)}`);
       assert.match(r.stdout, /count is 1\n[\s\S]*done counting\n7 is more than 10\?!\n$/, `bug: not the run the example describes: ${said(r)}`);
-    } else if (x.id === "net") {      // run for real in tests/proxy.test.mjs's guest; here: bash can read it
+    } else if (x.id === "net") {      // run for real in tests/gonogo.test.mjs (it has the relay); here: bash can read it
       const d = await shell.check("net.sh");
       assert.deepEqual(d, [], `net: bash -n said ${JSON.stringify(d)}`);
     } else {
