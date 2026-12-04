@@ -75,6 +75,59 @@ export const RECIPES = {
     packages: "chroot $R rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\\n' | grep -v '^gpg-pubkey-' | sort",
     kw: true,
   },
+  // Arch Linux ARM's own tarball (without its kernel, firmware and boot files: unkernel brings its own), brought up to
+  // the build day by pacman -Syu, plus sudo, tree, curl, less and which, and unkernel's files (kw: true). Slim as Arch's
+  // own Docker image is (NoExtract for docs, man pages and translations). The image carries no sync databases: a
+  // visitor runs `pacman -Sy` first (Arch's install line in src/distros.js).
+  arch: {
+    builder: "debian",
+    source: {
+      url: "http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz",
+      sha256: "42a4eeaa038994ffd31fa173256ef2f0ef511358eeb41b9ea1f8626391b9b319",
+      file: "ArchLinuxARM-aarch64-latest.tar.gz",
+    },
+    unpack: "tar -xpf /dl/ArchLinuxARM-aarch64-latest.tar.gz -C $R --exclude=./boot --exclude=./usr/lib/firmware --exclude=./usr/lib/modules",
+    install: `chroot $R pacman-key --init >/dev/null 2>&1; chroot $R pacman-key --populate archlinuxarm >/dev/null 2>&1
+      for p in $(chroot $R pacman -Qq | grep -E '^(linux-aarch64|linux-firmware.*)$'); do chroot $R pacman -Rdd --noconfirm --dbonly $p | tail -1; done
+      c=$R/etc/pacman.conf
+      [ "$(grep -c '^\\[options\\]' $c)" = 1 ] && [ "$(grep -cE '^(DisableSandbox|NoExtract)' $c || true)" = 0 ] || { echo "$c: expected one [options] and no DisableSandbox or NoExtract"; exit 1; }
+      # pacman sandboxes its downloads with Landlock, which unkernel's kernel lacks (visitors' pacman too): off
+      sed -i '/^\\[options\\]/a DisableSandbox' $c
+      sed -i '/^\\[options\\]/a NoExtract = usr/share/doc/* usr/share/man/* usr/share/info/* usr/share/help/* usr/share/gtk-doc/* usr/share/locale/* !usr/share/locale/locale.alias' $c
+      [ "$(grep -cx DisableSandbox $c)" = 1 ] && [ "$(grep -c '^NoExtract' $c)" = 1 ] || { echo "$c: DisableSandbox or NoExtract not set once"; exit 1; }
+      # the build's chroot is no mount point, so pacman cannot measure its free space: off for the build only
+      sed -i 's/^CheckSpace/#CheckSpace/' $c
+      chroot $R pacman -Syu --noconfirm --needed sudo tree curl less which 2>&1 | tail -4
+      sed -i 's/^#CheckSpace/CheckSpace/' $c
+      chroot $R pacman -Q sudo tree curl less which
+      grep -E '^(DisableSandbox|NoExtract|CheckSpace)' $c
+      rm -rf $R/usr/share/doc/* $R/usr/share/man/* $R/usr/share/info/* $R/usr/share/help/* $R/usr/share/gtk-doc/*
+      find $R/usr/share/locale -mindepth 1 -maxdepth 1 ! -name locale.alias -exec rm -rf {} +
+      rm -rf $R/var/cache/pacman/pkg/* $R/var/lib/pacman/sync/*
+      # the keyring's private key is the same in every copy of the image: gone (as Arch's container image once did);
+      # the public keys and their trust stay, so pacman still checks packages
+      chroot $R gpgconf --homedir /etc/pacman.d/gnupg --kill all
+      rm -rf $R/etc/pacman.d/gnupg/openpgp-revocs.d $R/etc/pacman.d/gnupg/private-keys-v1.d $R/etc/pacman.d/gnupg/pubring.gpg~ $R/etc/pacman.d/gnupg/S.*
+      # the base's own account of uid 1000 (alarm, password alarm) makes room for the user; any other fails the build
+      u=$(chroot $R getent passwd 1000 | cut -d: -f1 || true); echo "uid 1000 in the base: \${u:-none}"
+      case "$u" in "") ;; alarm) chroot $R userdel -r alarm ;; *) echo "uid 1000 is $u, not alarm"; exit 1 ;; esac
+      # root's password is root in the base, and the image is public: locked, and no account may keep a password
+      chroot $R passwd -l root
+      # the user's ~/.bashrc is read after /etc/bash.bashrc (and its shrc line) and would set Arch's prompt over
+      # kw-prompt.sh's: its one PS1 line becomes a no-op, and a change upstream fails the build
+      b=$R/etc/skel/.bashrc
+      [ "$(grep -c PS1 $b || true)" = 1 ] || { echo "$b: expected one line with PS1"; exit 1; }
+      sed -i "s|^PS1=.*|:  # the prompt is /etc/profile.d/kw-prompt.sh's|" $b
+      [ "$(grep -c PS1 $b || true)" = 0 ] || { echo "$b: its PS1 line is not at the start of a line"; exit 1; }
+      [ "$(grep -c '^:  # the prompt is' $b)" = 1 ]
+      chroot $R useradd -m -u 1000 -U -G wheel,users -s /bin/bash user
+      p=$(awk -F: '$2 == "" || $2 ~ /^[^!*]/ { print $1 }' $R/etc/shadow); [ -z "$p" ] || { echo "accounts with a password or none: $p"; exit 1; }
+      # after /etc/bash.bashrc's own PS1 line (Arch's prompt in a nested bash); appended after a line without its newline it would vanish
+      [ -z "$(tail -c1 $R/etc/bash.bashrc)" ] || { echo "$R/etc/bash.bashrc does not end in a newline"; exit 1; }
+      echo '${SHRC}' >> $R/etc/bash.bashrc`,
+    packages: "chroot $R pacman -Q",
+    kw: true,
+  },
   // unkernel's Alpine (its kw init, the user, and sudo as Alpine's doas-sudo-shim with doas for the user), plus bash,
   // tree and curl; the user's shell becomes bash, and bash loads unkernel's shrc as ash does
   alpine: {

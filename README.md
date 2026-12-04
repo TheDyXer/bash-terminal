@@ -44,7 +44,8 @@ node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 
 `image/build.mjs` makes `out/ID.erofs` from unkernel's own image (Debian 13 plus `tree`; Alpine 3.24 plus bash, tree
 and curl) or from the distro's own base (Ubuntu 26.04 LTS's `ubuntu-base`, plus sudo, tree, curl and unkernel's
-files; Fedora 45's container base, plus sudo, tree, ps, less, which, ncurses and unkernel's files): the distro's
+files; Fedora 45's container base, plus sudo, tree, ps, less, which, ncurses and unkernel's files; Arch Linux ARM's
+tarball brought up to the build day by `pacman -Syu`, plus sudo, tree, curl, less, which and unkernel's files): the distro's
 package manager installs into the tree inside an unkernel guest, so nothing it downloads runs on the build machine. On Windows the guest's folders have no `O_NOFOLLOW`: the build relies on the building user
 being unable to make symbolic links (Windows' default), so do not build with Developer Mode on or as an administrator.
 Every download is pinned by its SHA-256 in `image/recipes.mjs`, but the packages are not: they
@@ -95,6 +96,29 @@ grep Fedora-Container-Base-Generic-45-1.4.aarch64.oci.tar.xz Fedora-Container-45
 
 `fedora.gpg` holds several of Fedora's keys: `gpgv` must say `using RSA key 4F50A6114CD5C6976A7F1179655A4B02F577861E`
 and `Good signature`; the `SHA256 (...) =` hash `grep` prints is the pin.
+
+**Arch Linux ARM** (`ArchLinuxARM-aarch64-latest.tar.gz`, 829 MB): a detached signature of the tarball itself, by "Arch
+Linux ARM Build System <builder@archlinuxarm.org>", fingerprint `68B3537F39A313B3E574D06777193F152BDBE6A6` (rsa4096,
+2014-01-18; archlinuxarm.org/about/package-signing lists it), fetched by its fingerprint from `keyserver.ubuntu.com`.
+The address redirects to a mirror that can be slow: fetch the tarball by hand from a fast one into `out/dl/` (the build
+then only checks its hash), e.g. `curl -fLo out/dl/ArchLinuxARM-aarch64-latest.tar.gz
+http://dk.mirror.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz`. "latest" is replaced now and then: the build
+then stops at the hash until it is pinned again. In `out/dl/`:
+
+```
+K=68B3537F39A313B3E574D06777193F152BDBE6A6
+G=$(mktemp -d)
+gpg --homedir $G --keyserver hkps://keyserver.ubuntu.com --recv-keys $K
+gpg --homedir $G --export $K > archlinuxarm.gpg
+gpg --show-keys --with-fingerprint archlinuxarm.gpg
+curl -fsSLO http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz.sig
+gpgv --keyring ./archlinuxarm.gpg ArchLinuxARM-aarch64-latest.tar.gz.sig ArchLinuxARM-aarch64-latest.tar.gz
+sha256sum ArchLinuxARM-aarch64-latest.tar.gz
+```
+
+`gpgv` must say `using RSA key 68B3537F39A313B3E574D06777193F152BDBE6A6` and `Good signature`; the hash `sha256sum`
+prints is the pin. The Arch image holds the private key `pacman-key --init` made at build time, the same for every
+visitor: harmless in a Linux that is thrown away with the tab, but no one should trust that key.
 
 ## How Run works
 
