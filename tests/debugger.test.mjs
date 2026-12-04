@@ -9,6 +9,8 @@ import { Shell, PROJECT } from "../src/shell.js";
 import { Debugger, parseEvent, HOOK_PATH, CMD_PATH, START_MS } from "../src/debugger.js";
 import { decide, reply, bpLine } from "../src/steps.js";
 import { images } from "./images.mjs";
+import { EXPECT } from "./expect.mjs";
+import { EXAMPLES } from "../src/examples.js";
 
 const src = (f) => readFileSync(new URL("../src/" + f, import.meta.url), "utf8");
 const FILES = { hook: src("debug-hook.sh"), cmd: src("debug-cmd.sh") };
@@ -16,7 +18,8 @@ const FX = new URL("./fixtures/debug/", import.meta.url);
 const FIXTURES = readdirSync(FX, { recursive: true }).map((p) => p.replaceAll("\\", "/")).filter((p) => p.endsWith(".sh"))
   .map((path) => ({ path, text: readFileSync(new URL(path, FX), "utf8") }));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const clean = (s) => s.replace(/\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\r/g, "");
+// an OSC ends with BEL or with ESC \ (Arch's prompt sends systemd's OSC 3008 marks that way)
+const clean = (s) => s.replace(/\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\r/g, "");
 const seq = (stops) => stops.map((s) => s.path + ":" + s.line + (s.sub ? "*" : "")).join(" ");
 /** a real breakpoint list for "NAME args": "c" and up to three lines of the fixture that hold a command */
 function bpsOf(cmd) {
@@ -159,7 +162,8 @@ for (const image of images()) describe(image.name, () => {
   });
 
   test("install: `debug` is our command, the files are the ones in src/, and a second install changes nothing", async () => {
-    assert.match((await typed("type debug")).out, /debug is \/usr\/local\/bin\/debug/);
+    // Fedora's /usr/local/sbin, first in PATH, is a link to bin: the same file by another name
+    assert.equal((await typed('readlink -f "$(type -P debug)"')).out, CMD_PATH + "\n");
     await dbg.install();
     assert.equal(await sh("ls -A /tmp/.dbg | tr '\\n' ' '"), "chan.pid ev ");
     assert.equal((await vm.exec("cat", [HOOK_PATH])).stdout, FILES.hook);
@@ -269,8 +273,16 @@ for (const image of images()) describe(image.name, () => {
       const plain = await settled("bash");
       // as the page does it: the script's own stops get Next line; a stop of the block waits its turn, which does not
       // come before the end (the page answers no stop of a session that is over)
-      let main = null;
-      const d = await session(`debug ${name}`, (s) => ((main ??= s.pid) === s.pid ? "n" : null));
+      // The script's last stop waits (up to 5 s) until the block is held at one: else, on a quick image, the script can
+      // end before the block's first command, and the block runs free without ever stopping
+      let main = null, held;
+      const blockHeld = new Promise((ok) => (held = ok));
+      const d = await session(`debug ${name}`, (s) => {
+        if ((main ??= s.pid) !== s.pid) return held(), null;
+        if (s.cmd !== "echo m2") return "n";
+        Promise.race([blockHeld, sleep(5000)]).then(() => dbg.resume(s, "n"));
+        return null;
+      });
       assert.ok(d.stops.some((s) => s.pid !== main), "the block never stopped");
       assert.equal(await settled("debug, Next line"), plain);
     });
@@ -445,8 +457,9 @@ for (const image of images()) describe(image.name, () => {
   let heldStop = null;
   const hold = (line) => (s) => (line === undefined || s.line === line ? ((heldStop = s), null) : "s");
   /** -> [[pid, comm, cmdline]] of every `sleep`, `debug` and `bash X.sh` but keep, and but the image's boot script's
-   *  own `sleep 1` (its parent is a kw-init that is not pid 1; an orphan's parent is pid 1, also named kw-init) */
-  const procs = async () => (await sh(`for p in /proc/[0-9]*; do u=$(cut -d' ' -f4 $p/stat); printf '%s\\t%s\\t%s\\t%s\\n' "\${p#/proc/}" "$(cat $p/comm)" "$(tr '\\0' ' ' < $p/cmdline)" "$u $(cat /proc/$u/comm)"; done 2>/dev/null; true`))
+   *  own `sleep 1` (its parent is a kw-init that is not pid 1; an orphan's parent is pid 1, also named kw-init), and
+   *  but a dead one that pid 1 has not reaped yet (Alpine's: a killed `sleep` stays a zombie for up to some 300 ms) */
+  const procs = async () => (await sh(`for p in /proc/[0-9]*; do [ "$(cut -d' ' -f3 $p/stat)" = Z ] && continue; u=$(cut -d' ' -f4 $p/stat); printf '%s\\t%s\\t%s\\t%s\\n' "\${p#/proc/}" "$(cat $p/comm)" "$(tr '\\0' ' ' < $p/cmdline)" "$u $(cat /proc/$u/comm)"; done 2>/dev/null; true`))
     .split("\n").map((l) => l.split("\t")).filter(([pid, c, a, up]) => !keep.has(+pid) && !(up?.endsWith(" kw-init") && up !== "1 kw-init") && (c === "sleep" || c === "debug" || /^bash \S+\.sh/.test(a ?? "")))
     .map((p) => p.slice(0, 3));
   const sleeping = async (n) => { while ((await procs()).filter(([, c]) => c === "sleep").length < n) await sleep(25); };
@@ -649,7 +662,8 @@ for (const image of images()) describe(image.name, () => {
   });
 
   test("Stop of a forged session ends nothing: a program named debug that the terminal did not start lives", async () => {
-    const fake = +(await sh('mkdir -p /tmp/fake && cp /bin/sleep /tmp/fake/debug && { /tmp/fake/debug 999 </dev/null >/dev/null 2>&1 & echo $!; }'));
+    // a copy of bash waiting on a pipe, not of sleep: Alpine's and Ubuntu's sleep are one program for many names, which refuses the name debug
+    const fake = +(await sh('mkdir -p /tmp/fake && cp "$(command -v bash)" /tmp/fake/debug && mkfifo /tmp/fake/p && { /tmp/fake/debug -c "read x <> /tmp/fake/p" </dev/null >/dev/null 2>&1 & echo $!; }'));
     await vm.exec("sh", ["-c", 'printf "start\\t%s\\t/tmp\\tt.sh\\t%s\\n" "$0" "$0" > /tmp/.dbg/ev', String(fake)]);
     await until(() => starts.some((e) => e.sess === fake));
     assert.deepEqual(await dbg.stop(pty, fake), { ended: false });
@@ -674,5 +688,27 @@ for (const image of images()) describe(image.name, () => {
     await one("killed");
     await dbg.ensure();
     await one("ensure on a channel that runs changes nothing");
+  });
+
+  test("every example prints the same under Debug, stepped command by command, as under Run", async () => {
+    for (const x of EXAMPLES) {
+      if (x.id === "net") continue;                          // needs the relay; tests/gonogo.test.mjs runs it for real
+      await shell.restore(x.files.map((f) => ({ path: f.name ?? f.path, text: f.text })));
+      const want = EXPECT[x.id] ?? { file: x.files[0].name ?? x.files[0].path };      // "bug": bash's own syntax message
+      const cmd = [want.file, ...(want.args || []).map((a) => `'${a}'`)].join(" ") + (want.input ? ` <<< '${want.input.trim()}'` : "");
+      const mask = (t) => t.replace(/\d\d:\d\d:\d\d/g, "hh:mm:ss");     // "lib" prints the time
+      const plain = await typed(`bash ${cmd}`), dbgd = await session(`debug ${cmd}`, () => "s");
+      assert.equal(mask(dbgd.out), mask(plain.out), x.id);
+      assert.equal(dbgd.status, plain.status, x.id);
+      assert.ok(dbgd.stops.length > 0, `${x.id} never stopped`);
+    }
+    await shell.restore(FIXTURES);
+  });
+
+  // a number for the report, not a limit: Continue with a breakpoint never reached, over 20,000 turns of a loop
+  test("the time of Continue with breakpoints over a long loop, against Run", async (t) => {
+    const time = async (go) => { const t0 = Date.now(); await go(); return Date.now() - t0; };
+    const plain = await time(() => typed("bash loop.sh", 120000)), cont = await time(() => session("debug loop.sh", (s) => (s.line === 2 ? "c 99" : "x")));
+    t.diagnostic(`${image.name}: Run ${plain} ms, Continue with a breakpoint ${cont} ms (${(cont / plain).toFixed(1)} times)`);
   });
 });
