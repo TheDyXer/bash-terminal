@@ -1,0 +1,117 @@
+// The go/no-go of each distro's image: a distro is offered only while its test passes. npm run test:distros
+// (DISTRO=alpine runs one). Needs out/ID.erofs (npm run images ID) and the internet: the guest boots from the image
+// served over HTTP as the page fetches it, and through the repo's own relay it fetches https://example.com/ and
+// installs one package from its distro's mirrors.
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { createKernel, wispBackend } from "unkernel";
+import { createRelay } from "../proxy/server.mjs";
+import { Shell } from "../src/shell.js";
+import { DISTROS, idOf } from "../src/distros.js";
+import { examplesPass } from "./expect.mjs";
+
+const MiB = 1048576, mib = (n) => (n / MiB).toFixed(1);
+const ORIGIN = "http://gonogo.local";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const listen = (server) => new Promise((ok) => server.listen(0, "127.0.0.1", () => ok(server.address().port)));
+const plain = (s) => s.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+let seen = "";
+const screen = () => seen;
+const until = async (what, ms) => {
+  for (const end = Date.now() + ms; !what(); await sleep(50)) if (Date.now() > end) throw new Error(`timed out after ${ms} ms; the terminal showed:\n${plain(seen).slice(-800)}`);
+};
+after(() => { setTimeout(() => process.exit(0), 200).unref(); });      // the kernel's worker threads keep Node alive otherwise
+
+test("idOf: os-release's ID, archarm is arch, anything else null", () => {
+  assert.equal(idOf('PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nNAME="Debian GNU/Linux"\nID=debian\n'), "debian");
+  assert.equal(idOf('NAME="Fedora Linux"\nID=fedora\nVERSION_ID=45\n'), "fedora");
+  assert.equal(idOf('NAME="Arch Linux ARM"\nID="archarm"\nID_LIKE=arch\n'), "arch");
+  assert.equal(idOf("ID_LIKE=debian\nID=ubuntu\n"), "ubuntu");
+  assert.equal(idOf("ID=gentoo\n"), null);
+  assert.equal(idOf("ID_LIKE=alpine\n"), null);
+  assert.equal(idOf(""), null);
+});
+
+for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.env.DISTRO)) {
+  test(`${d.id}: go/no-go`, { timeout: 600000 }, async () => {
+    const file = fileURLToPath(new URL(`../out/${d.id}.erofs`, import.meta.url));
+    assert.ok(existsSync(file), `out/${d.id}.erofs is missing: npm run images ${d.id}`);
+
+    // the image, as the site serves it: Range answers, every byte sent counted
+    const fd = openSync(file, "r"), size = fstatSync(fd).size;
+    let bytes = 0;
+    const sent = () => bytes;
+    const files = http.createServer((req, res) => {
+      const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || "");
+      const a = m ? +m[1] : 0, b = m && m[2] ? Math.min(+m[2], size - 1) : size - 1;
+      const buf = Buffer.alloc(b - a + 1);
+      readSync(fd, buf, 0, buf.length, a);
+      bytes += buf.length;
+      res.writeHead(m ? 206 : 200, { "content-length": buf.length, "accept-ranges": "bytes", etag: '"x"', ...(m ? { "content-range": `bytes ${a}-${b}/${size}` } : {}) });
+      res.end(buf);
+    });
+    // the site's relay with its own limits; its log is kept for the messages below
+    const relayLog = [], r = createRelay({ origins: [ORIGIN], log: (l) => relayLog.push(l) });
+    const relay = http.createServer(r.request);
+    relay.on("upgrade", r.upgrade);
+    const fport = await listen(files), rport = await listen(relay);
+    const refused = () => relayLog.filter((l) => / (REFUSED|OFF) /.test(l)).slice(-5).join("\n") || "(the relay refused nothing)";
+
+    const run = (c) => vm.exec("sh", ["-c", c]);
+    const sh = async (c) => (await run(c)).stdout;
+    const said = (x) => `exit ${x.exitCode}, stdout ${JSON.stringify(x.stdout)}, stderr ${JSON.stringify(x.stderr.slice(-500))}`;
+    const expect = async (c, want, what) => {
+      const x = await run(c);
+      assert.equal(x.stdout, want, `${d.id}: ${what}. \`${c}\` gave ${said(x)}; expected stdout ${JSON.stringify(want)}`);
+    };
+
+    let vm;
+    const t0 = Date.now();
+    try {
+      vm = await createKernel({ distro: `http://127.0.0.1:${fport}/${d.id}.erofs`, memoryMiB: 512, net: wispBackend(`ws://127.0.0.1:${rport}/wisp/`, { headers: { Origin: ORIGIN } }) });
+      // the login shell's prompt, as the page opens it
+      const shell = new Shell(vm), pty = await shell.open(100, 30), dec = new TextDecoder();
+      seen = "";
+      pty.output.pipeTo(new WritableStream({ write: (b) => { seen += dec.decode(b, { stream: true }); } })).catch(() => {});
+      await until(() => plain(screen()).trimEnd().endsWith("⇒"), Math.max(0, 60000 - (Date.now() - t0))).catch((e) => { throw new Error(`${d.id}: no prompt within 60 s of the start: ${e.message}`); });
+      const promptMs = Date.now() - t0, boot = sent();
+      const last = plain(screen()).trimEnd().split("\n").pop();
+      assert.ok(last.endsWith("~/project ⇒"), `${d.id}: the prompt is not unkernel's "~/project ⇒" (kw-prompt.sh); its last line is ${JSON.stringify(last)}`);
+      // an image of 16 MiB or less is fetched whole; the SDK's first request (256 KiB, for the header) comes on top,
+      // since its prefetch starts at byte 0 again. A larger one: 12 MiB, that request included.
+      const most = size <= 16 * MiB ? size + 256 * 1024 : 12 * MiB;
+      assert.ok(boot <= most, `${d.id}: the boot fetched ${boot} bytes (${mib(boot)} MiB) of ${size}; at most ${most} may be. Check the prefetch in the image's header (out/${d.id}.json) and the boot set the build put first`);
+
+      await expect("uname -m", "aarch64\n", "not an arm64 Linux");
+      const os = await sh("cat /etc/os-release");
+      assert.equal(idOf(os), d.id, `${d.id}: /etc/os-release names another distro (or none we know): ${JSON.stringify(os.slice(0, 300))}`);
+      await expect('id -un; id -u; echo "$HOME"', "user\n1000\n/home/user\n", "commands must run as the account user, uid 1000, home /home/user");
+      await expect("sudo -n id -u", "0\n", "sudo -n does not make the user root without a password");
+      // one name at a time: dash's command -v with several names looks only at the first
+      await expect("for p in bash tree curl; do command -v $p >/dev/null || echo no $p; done; echo ok", "ok\n", "a program every image must have is missing");
+      const tree = await run("tree --version");
+      assert.ok(tree.exitCode === 0 && /^tree v\d/.test(tree.stdout), `${d.id}: tree does not run: \`tree --version\` gave ${said(tree)}`);
+      const bash = await sh('bash -c "echo \\${BASH_VERSINFO[0]}"');
+      assert.ok(+bash >= 5, `${d.id}: bash must be 5 or newer, its major version is ${JSON.stringify(bash)}`);
+      await examplesPass(vm, shell).catch((e) => { throw new Error(`${d.id}: an example does not do what it says: ${e.message}`, { cause: e }); });
+      await expect("curl -s -o /dev/null -w '%{http_code}' https://example.com/", "200", `https://example.com/ through the relay is not 200 (relay: ${refused()})`);
+
+      const t = Date.now();
+      const code = await sh(`${d.install} >/tmp/install.log 2>&1; echo $?`), installMs = Date.now() - t;
+      assert.equal(code, "0\n", `${d.id}: \`${d.install}\` failed (exit ${code.trim()}) after ${installMs} ms; the end of its output:\n${await sh("tail -5 /tmp/install.log")}\nrelay: ${refused()}`);
+      assert.ok(installMs < 240000, `${d.id}: \`${d.install}\` took ${installMs} ms, more than 240 s`);
+      const probe = await sh(`command -v ${d.probe}`);
+      assert.match(probe, new RegExp(`/${d.probe}\\n$`), `${d.id}: \`${d.install}\` said 0, but \`command -v ${d.probe}\` gave ${JSON.stringify(probe)}`);
+
+      // the README's table comes from these lines
+      console.log(`${d.id}: image ${mib(size)} MiB, boot fetch ${mib(boot)} MiB, ${promptMs} ms to the prompt, install ${installMs} ms`);
+    } finally {
+      if (vm) { vm.write("poweroff\n"); await Promise.race([vm.exited, sleep(10000)]); }
+      for (const s of [files, relay]) { s.closeAllConnections(); s.close(); }
+      closeSync(fd);
+    }
+  });
+}

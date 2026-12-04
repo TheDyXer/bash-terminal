@@ -1,4 +1,4 @@
-// node image/build.mjs [ID ...]   (all of image/recipes.mjs without one) -> out/ID.erofs, out/ID.json, image/packages/ID.txt
+// node image/build.mjs [ID ...]   (without one: the ids of DISTROS in src/distros.js) -> out/ID.erofs, out/ID.json, image/packages/ID.txt
 // The way cc-compiler's image/build.mjs makes its image, for every distro:
 //   1. the distro's official tarball (if the recipe has one) is fetched to out/dl/ and its SHA-256 checked
 //   2. a stock unkernel guest is the sandbox: it unpacks the tree to /build/root, installs with the distro's own
@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { fetchPinned, sha256 } from "./download.mjs";
 import { distroHeader, prefetchFor, readHeader } from "./header.mjs";
 import { BUILDERS, RECIPES } from "./recipes.mjs";
+import { DISTROS } from "../src/distros.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const out = root + "out/", dl = out + "dl/";
@@ -25,7 +26,7 @@ const t0 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0)}s] ${s}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const ids = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(RECIPES);
+const ids = process.argv.length > 2 ? process.argv.slice(2) : DISTROS.map((d) => d.id);      // a distro taken out of DISTROS is neither built nor tested
 for (const id of ids) if (!RECIPES[id]) throw new Error(`no recipe "${id}" in image/recipes.mjs (it has: ${Object.keys(RECIPES).join(", ")})`);
 mkdirSync(dl, { recursive: true });
 

@@ -7,7 +7,8 @@
     "build": "node build.mjs",
     "images": "node image/build.mjs",
     "test": "node --test tests/shell.test.mjs tests/proxy.test.mjs tests/project.test.mjs tests/image.test.mjs",
-    "test:browser": "node tests/browser.mjs"
+    "test:browser": "node tests/browser.mjs",
+    "test:distros": "node --test tests/gonogo.test.mjs"
   },
   "dependencies": {
     "@mercuryworkshop/wisp-js": "0.5.4",

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { createKernel } from "unkernel";
 import { Shell, parseSyntax, PROJECT } from "../src/shell.js";
-import { EXAMPLES } from "../src/examples.js";
+import { examplesPass } from "./expect.mjs";
 import { MAX_FILE } from "../src/project.js";
 
 test("parseSyntax: bash's messages, one per line, without the echoed code", () => {
@@ -179,37 +179,7 @@ test("check: bash names the line of a syntax error, and nothing in good code", a
   assert.match(d[0].msg, /syntax error near unexpected token `done'/);
 });
 
-// every example of the Examples list does on the real bash what its comments promise
-const EXPECT = {
-  hello: { file: "script.sh", input: "Anna\n", out: /^Hello, Anna!\nToday is \w+day, and this is Linux on aarch64\.\n$/ },
-  loops: { file: "loops.sh", out: /^for: 1\nfor: 2\nfor: 3\nC-style for: 10\nC-style for: 20\nC-style for: 30\n5 \+ 4 \+ 3 \+ 2 \+ 1 = 15\nseq gives 1\nseq gives 2\nseq gives 3\n$/ },
-  args: { file: "args.sh", args: ["apple", "two words", "42"], out: /^This script is args\.sh and got 3 argument\(s\)\.\nHello, apple!\nHello, two words!\n  42 is a number, twice it is 84\n$/ },
-  arrays: { file: "arrays.sh", out: /^There are 4 fruits, the first is apple\.\n0: APPLE \(5 letters\) starts with a\n1: BANANA \(6 letters\) has 'an' in it\n2: CHERRY \(6 letters\) is something else\n3: DATE \(4 letters\) is something else\nhello bash\nhello\nAnna is 31\nBen is 27\n$/ },
-  files: { file: "report.sh", out: /^Lines in people\.txt: 4\n--- sorted by age\nDani,19,Subotica\nBen,27,Budapest\nAnna,31,Szeged\nCsilla,45,Szeged\n--- from Szeged\nAnna\nCsilla\n--- line by line\nAnna \(31\) lives in Szeged\nBen \(27\) lives in Budapest\nCsilla \(45\) lives in Szeged\nDani \(19\) lives in Subotica\nAges added up: 122\n--- a new file\n +1 Budapest\n +1 Subotica\n +2 Szeged\n$/ },
-  lib: { file: "main.sh", out: /^\[\d\d:\d\d:\d\d\] a script made of two files\n\[\d\d:\d\d:\d\d\] the sum of 2 and 3 is 5\n$/ },
-};
-test("the examples: each prints what it says it does", async () => {
-  for (const x of EXAMPLES) {
-    await shell.restore(x.files.map((f) => ({ path: f.name, text: f.text })));
-    if (x.id === "bug") {      // bash names the first bug before running; with that fixed, the other two show at run time
-      assert.equal((await shell.check("bugs.sh"))[0].line, 9);
-      await shell.write("bugs.sh", x.files[0].text.replace("while [ $count -gt 0 ]\n", "while [ $count -gt 0 ]; do\n"));
-      assert.deepEqual(await shell.check("bugs.sh"), []);
-      const r = await vm.exec("bash", ["bugs.sh"], { cwd: PROJECT });
-      assert.match(r.stderr, /ambiguous redirect/);
-      assert.match(r.stdout, /count is 1\n[\s\S]*done counting\n7 is more than 10\?!\n$/);
-    } else if (x.id === "net") {      // run for real in tests/proxy.test.mjs's guest; here: bash can read it
-      assert.deepEqual(await shell.check("net.sh"), []);
-    } else {
-      const want = EXPECT[x.id];
-      assert.ok(want, `no expectation for the example ${x.id}`);
-      const r = await vm.exec("bash", [want.file, ...(want.args || [])], { cwd: PROJECT, input: want.input });
-      assert.equal(r.exitCode, 0, `${x.id}: ${r.stderr}`);
-      assert.equal(r.stderr, "", x.id);
-      assert.match(r.stdout, want.out, x.id);
-    }
-  }
-});
+test("the examples: each prints what it says it does", () => examplesPass(vm, shell));
 
 test("the terminal is a login bash in ~/project, and Run types the command into it", async () => {
   pty = await shell.open(100, 30);
