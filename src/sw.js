@@ -8,7 +8,7 @@
 const VERSION = "v1";
 const SHELL = `bash-shell-${VERSION}`, CHUNKS = `bash-image-${VERSION}`;
 const CHUNK = 262144;
-const IMAGE = /^\/img\/(debian)-[0-9a-f]+\.bin$/;      // the disk image
+const IMAGE = /^\/img\/(@DISTROS@)-[0-9a-f]+\.bin$/;      // a distro's disk image: build.mjs writes the ids of DISTROS (src/distros.js) in
 const kind = (path) => IMAGE.exec(path)?.[1];
 const FIXED = /^\/(b\/[0-9a-f]+\/|vendor\/unkernel-[^/]+\/)/;      // the version is in the path: what is stored never goes stale
 
@@ -26,7 +26,7 @@ async function stored(path) {
     const cache = await caches.open(CHUNKS), set = new Set();
     for (const req of await cache.keys()) {
       const u = new URL(req.url);
-      // chunks of an image that is no longer the site's are of no use to anyone
+      // chunks of an older image of the same distro are of no use to anyone; the other distros' stay
       if (u.pathname !== path) { if (kind(u.pathname) === kind(path)) await cache.delete(req); } else set.add(+u.searchParams.get("chunk"));
     }
     have.set(path, set);

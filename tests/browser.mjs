@@ -102,7 +102,7 @@ const SCENARIOS = {
   async run() {
     const s = await site(), page = await ready(s.url);
     try {
-      assert(/^Debian 13\.\d+ · bash 5\.\d+\.\d+$/.test(await page.run(`document.getElementById("engine").textContent`)), "the chip does not name Debian and bash");
+      assert(/^Debian 13 · bash 5\.\d+\.\d+$/.test(await page.run(`document.getElementById("engine").textContent`)), "the chip does not name Debian and bash");
       assert((await page.run(`document.getElementById("src").value`)).includes("What is your name?"), "the first example is not in the editor");
       assert(+(await page.run(`document.getElementById("split").getAttribute("aria-valuenow")`)) > 80, "the bar between editor and terminal does not say where it is (Lighthouse: aria-required-attr)");
       await click(page, "run");
@@ -1000,6 +1000,36 @@ const SCENARIOS = {
       await page.wait(dmLoaded, 10000);
       await page.wait(`${cellOff} < 0.05`, 5000).catch(async () => { throw new Error("the late font did not reach the terminal's cells: off by " + await page.run(cellOff)); });
       await click(page, "run"); await shows(page, "bash script.sh");
+    } finally { await page.close(); s.close(); }
+  },
+  // every distro boots in the page, shows what it is, and runs a script. Last and slow: each distro's image is
+  // fetched for the first time; every wait is for the new page's own Linux (a mark on the old page tells them apart)
+  async everydistro() {
+    const s = await site(), page = await ready(s.url), took = [];
+    try {
+      for (const id of ["ubuntu", "fedora", "arch", "alpine", "debian"]) {
+        const t0 = Date.now();
+        await page.run(`window.oldPage = true; localStorage.setItem("bash.distro", ${JSON.stringify(id)}); location.reload()`);
+        await page.wait("!window.oldPage && window.T && T.ready && T.screen().endsWith('⇒')", 180000).catch(async () => { throw new Error(`${id}: no prompt in 180 s; the page logged:\n${page.logs.slice(-10).join("\n")}`); });
+        took.push(`${id} ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+        assert((await page.run("T.distro")) === id, `T.distro is not ${id}`);
+        assert((await page.run("document.documentElement.dataset.distro")) === id, `data-distro is not ${id}`);
+        const chip = await page.run(`document.getElementById("engine").textContent`), name = { ubuntu: "Ubuntu", fedora: "Fedora", arch: "Arch", alpine: "Alpine", debian: "Debian" }[id];
+        assert(chip.startsWith(name + " ") && / · bash 5\.\d+\.\d+$/.test(chip), `${id}: the chip does not say what runs: ${JSON.stringify(chip)}`);
+        assert(await page.run(`JSON.parse(localStorage.getItem("bash.started")).includes(${JSON.stringify(id)})`), `${id}: bash.started does not have it`);
+        assert(await page.run(`document.getElementById("notice").hidden`), `${id}: a notice: ` + await page.run(`document.getElementById("notice-text").textContent`));
+        await type(page, "clear; echo $(uname -m)-$(id -un)\r"); await shows(page, "aarch64-user");
+        await click(page, "run"); await shows(page, "What is your name?");
+        await type(page, "\x03");
+      }
+      // a remembered distro the page does not offer: Debian starts, and the notice says why
+      await page.run(`window.oldPage = true; localStorage.setItem("bash.distro", "gentoo"); location.reload()`);
+      await page.wait("!window.oldPage && window.T && T.ready && T.screen().endsWith('⇒')", 90000);
+      assert((await page.run("T.distro")) === "debian", "gentoo did not start Debian");
+      const said = await page.run(`document.getElementById("notice").hidden ? "(no notice)" : document.getElementById("notice-text").textContent`);
+      assert(said === "The distro you used last (gentoo) is not offered here any more. This is Debian; your files are kept.", "the notice for gentoo: " + said);
+      clean(page);
+      return took.join(", ");
     } finally { await page.close(); s.close(); }
   },
 };

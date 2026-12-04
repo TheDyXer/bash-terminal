@@ -5,7 +5,8 @@ import { Shell, isScript } from "./shell.js";
 import { kept, compare, isText, fromV1, intoFromV1, okPath, MAX_FILE } from "./project.js";
 import { openStore } from "./store.js";
 import { createTree, whyNot, shown, SLASH_RULE } from "./tree.js";
-import { XTERM, XTERM_FIT } from "./build.js";
+import { XTERM, XTERM_FIT, IMAGES } from "./build.js";
+import { DISTROS, ABOUT, idOf, pick, chipText, memoryNote, startText } from "./distros.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -52,7 +53,15 @@ function saveState() { if (!keeps) return; try { localStorage.setItem(STATE, JSO
 // the line is cut to the band's width: the whole text is its title too
 function setState(text, kind) { if ($("state").textContent !== text) $("state").textContent = $("state").title = text; $("state").dataset.kind = kind || "idle"; }
 function chip(text, kind) { $("engine").textContent = text; $("engine").dataset.kind = kind; }
-function notice(text, reload) { $("notice-text").textContent = text; $("notice-do").hidden = !reload; $("notice").hidden = false; }
+// One bar for every notice: one that comes while another is shown goes after it, so none hides another (the other
+// tab's least of all); closed, the next one starts it anew. The reload key stays while a notice that wants it is there.
+function notice(text, reload) {
+  const now = $("notice").hidden ? "" : $("notice-text").textContent;
+  if (now.includes(text)) return;
+  $("notice-text").textContent = now ? now + " " + text : text;
+  if (reload || !now) $("notice-do").hidden = !reload;
+  $("notice").hidden = false;
+}
 function fail(e) { setState(shown(e && e.message || e), "err"); }
 // what bash -n says about the open script; what a look or a failed write had to say (stays until the visitor types); whether the "terminal is busy" message is up
 let problem = "", note = "", noteKind = "wait", busy = false;
@@ -662,15 +671,29 @@ async function keepDownloads() {
 }
 
 const startup = [0, 0];      // when the terminal was started, when it opened (ms): for the tests
+const CHOSEN = "bash.distro", STARTED = "bash.started";      // the distro to start; the ids started in this browser before (a JSON list)
+let running = "";      // the id of the Linux that runs
+const remembered = (key) => { try { return localStorage.getItem(key); } catch { return null; } };      // storage switched off: nothing remembered
 async function boot() {
   chip("Starting…", "boot");
+  const { id, gone } = pick(remembered(CHOSEN)), distro = DISTROS.find((d) => d.id === id);
+  if (gone) notice(`The distro you used last${gone === "it" ? "" : ` (${gone})`} is not offered here any more. This is ${distro.name}; your files are kept.`);
+  let started = [];
+  try { started = [JSON.parse(remembered(STARTED))].flat().filter((s) => typeof s === "string"); } catch { /* not readable: a first time */ }
+  if (!note) setState(startText(distro, !started.includes(id), IMAGES[id].start), "wait");
   await keepDownloads();
   try {
     const { startLinux } = await import("./vm.js");
-    const vm = await startLinux((stage) => chip(stage, "boot"), (why) => { shell = pty = null; chip("Linux ended", "off"); notice(`The Linux in this tab ended (${why}). Your tabs are kept; reload the page to start a new one.`, true); });
-    const said = await vm.exec("bash", ["-c", '. /etc/os-release; echo "$ID"; echo "Debian $(cat /etc/debian_version) · bash ${BASH_VERSION%%(*}"']);
-    const [distro, engine] = said.stdout.split("\n").map((l) => l.trim());
-    if (/^[a-z]+$/.test(distro)) document.documentElement.dataset.distro = distro;      // the page wears its colours (theme.css)
+    const vm = await startLinux(id, (stage) => chip(stage, "boot"), (why) => { shell = pty = null; chip("Linux ended", "off"); notice(`The Linux in this tab ended (${why}). Your tabs are kept; reload the page to start a new one.`, true); });
+    running = id;
+    // what the Linux says about itself: the chip, the page's colours (theme.css), and whether dnf will have room
+    const said = await vm.exec("bash", ["-c", ABOUT]);
+    const [bash = "", mem = "", ...os] = said.stdout.split("\n");
+    const engine = said.exitCode === 0 && /^\d/.test(bash) ? chipText(os.join("\n"), bash.trim()) : "";
+    const kind = idOf(os.join("\n"));
+    if (kind) document.documentElement.dataset.distro = kind;
+    const low = memoryNote(id, +(/^MemTotal: *(\d+)/.exec(mem)?.[1]));
+    if (low) notice(low);
     shell = new Shell(vm);
     await loaded;
     // the Linux gets the project, then the terminal opens in it, then the first look
@@ -685,6 +708,7 @@ async function boot() {
     startup[0] = performance.now();
     await startTerminal();
     startup[1] = performance.now();
+    if (!started.includes(id)) try { localStorage.setItem(STARTED, JSON.stringify([...started, id])); } catch { /* storage switched off */ }
     chip(engine || "Linux", "ok");
     settle();
     serial(look).then(check);
@@ -768,7 +792,7 @@ sayBottom();
 const loaded = loadProject().then(() => { if (st.bottom) setBottom(st.bottom); renderTabs(); loadEditor(); draw(); });
 // for tests/browser.mjs. hold(true): typed text is not written until hold(false), so a test can change a file on both sides
 window.T = {
-  screen, get term() { return term; }, get ready() { return !!pty; }, get looks() { return looks; }, get look() { return document.documentElement.dataset.look; }, get cell() { return [charW, LINE]; }, startup,
+  screen, get term() { return term; }, get ready() { return !!pty; }, get distro() { return running; }, get looks() { return looks; }, get look() { return document.documentElement.dataset.look; }, get cell() { return [charW, LINE]; }, startup,
   tree: () => [...$("files").querySelectorAll("[data-path]")].map((el) => ({ path: el.dataset.path, dir: el.classList.contains("dir"), grey: el.dataset.grey || "" })),
   hold(on) { holding = on; if (!on) flush(); },
 };

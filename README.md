@@ -14,8 +14,9 @@ Live: https://bash.colombus.fun/ · Source: https://github.com/TheDyXer/bash-ter
 
 ```
 npm install --ignore-scripts
-npm run images debian    # out/debian.erofs, built by image/build.mjs in an unkernel guest (on Windows: needs WSL with Ubuntu)
-npm run build            # dist/site
+npm run images           # out/ID.erofs of every distro in src/distros.js, built by image/build.mjs in an unkernel guest (on Windows: needs WSL with Ubuntu)
+npm run test:distros     # the go/no-go of each image (needs the internet); it notes in out/ID.json what a first start fetches
+npm run build            # dist/site, with every distro's image (only images that passed the go/no-go)
 npm test                 # Node: the guest side and every example on the real image, and the relay's limits
 npm run test:browser     # headless Chrome on the built site; BASH_URL=https://bash.colombus.fun/ for the live one
 node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
@@ -33,9 +34,10 @@ node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 | `src/look.js` | The look (B, or A "Tiles" from Settings) and whether the screen is a phone's, before the page is drawn |
 | `src/theme.css`, `src/style.css` | The colours and fonts of both looks; the arrangement of both looks and of phones |
 | `src/fonts.css`, `src/fonts-a.css`, `src/fonts/` | The site's own fonts and their licences; A's are fetched only when A is chosen |
-| `src/vm.js` | Boots the kernel in a worker, with the relay as its network |
+| `src/distros.js` | The distros offered, which one starts (`bash.distro`), and what the chip and the status line say about it |
+| `src/vm.js` | Boots the kernel in a worker on the chosen distro's image, with the relay as its network |
 | `src/examples.js` | The Examples list; `tests/shell.test.mjs` runs each one |
-| `src/sw.js` | Keeps the downloads (the image in 256 KiB chunks), so a second visit works offline |
+| `src/sw.js` | Keeps the downloads (each distro's image in 256 KiB chunks), so a second visit works offline |
 | `proxy/server.mjs` | The terminal's internet: a Wisp relay (wisp-js) and its limits. Read its first lines before changing it |
 | `build.mjs` | `dist/site`, with versions in the paths of everything that may be cached for good |
 | `image/build.mjs` | The disk images (`npm run images`): each distro's recipe in `image/recipes.mjs`, run inside an unkernel guest |

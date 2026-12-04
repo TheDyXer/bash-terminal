@@ -1,4 +1,4 @@
-// node build.mjs -> dist/site: the whole static site (page, terminal, unkernel's kernel, the disk image).
+// node build.mjs -> dist/site: the whole static site (page, terminal, unkernel's kernel, the disk image of every distro).
 // The big files get their version in the path, so the server can mark them "never changes" and a new build
 // is a new address; the small page files are always checked for a newer copy.
 // The two big ones end in .bin and the scripts in .js: extensions Cloudflare keeps at its edge by default, so they
@@ -6,28 +6,39 @@
 import { cpSync, mkdirSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { readHeader } from "./image/header.mjs";
+import { DEFAULT, DISTROS } from "./src/distros.js";
 
 const root = fileURLToPath(new URL("./", import.meta.url));
 const site = root + "dist/site/";
-if (!existsSync(root + "out/debian.erofs")) throw new Error("out/debian.erofs is missing: run `npm run images debian`");
+for (const d of DISTROS) if (!existsSync(root + `out/${d.id}.erofs`)) throw new Error(`out/${d.id}.erofs is missing: npm run images ${d.id}`);
 const sha = (...parts) => parts.reduce((h, p) => h.update(p), createHash("sha256")).digest("hex");
 const versionOf = (name) => JSON.parse(readFileSync(root + `node_modules/${name}/package.json`, "utf8")).version;
 
 rmSync(site, { recursive: true, force: true });
 const uk = root + "node_modules/unkernel/", version = versionOf("unkernel");
-const image = readFileSync(root + "out/debian.erofs");
-const ukDir = `vendor/unkernel-${version}/`, imgFile = `img/debian-${sha(image).slice(0, 12)}.bin`, kernelFile = ukDir + "kernel.bin";
+// every offered distro's image; IMAGES tells the page where each is and what its first start fetches: the bytes
+// the go/no-go test measured up to "Ready" for this very image (out/ID.json), so only a tested image is built in
+const images = DISTROS.map((d) => {
+  const bytes = readFileSync(root + `out/${d.id}.erofs`), header = readHeader(bytes);
+  let record = null;
+  try { record = JSON.parse(readFileSync(root + `out/${d.id}.json`, "utf8")); } catch { /* said below */ }
+  if (!header || record?.image !== header.id || !(record.ready > 0)) throw new Error(`out/${d.id}.erofs has not passed its go/no-go test: DISTRO=${d.id} npm run test:distros`);
+  return { id: d.id, bytes, file: `img/${d.id}-${sha(bytes).slice(0, 12)}.bin`, start: record.ready };
+});
+const IMAGES = Object.fromEntries(images.map((i) => [i.id, { path: "/" + i.file, start: i.start }]));
+const ukDir = `vendor/unkernel-${version}/`, kernelFile = ukDir + "kernel.bin";
 mkdirSync(site + ukDir + "_chunks", { recursive: true });
 mkdirSync(site + "img", { recursive: true });
 
 // The page's own scripts and styles go into b/<id>/, where <id> is a hash of their content: index.html (never
 // cached) names the folder, everything inside may be kept for good. So a visitor never runs an old script
 // against a new image.
-const PAGE = ["fonts.css", "fonts-a.css", "theme.css", "look.js", "style.css", "app.js", "shell.js", "project.js", "store.js", "tree.js", "examples.js", "vm.js"];
+const PAGE = ["fonts.css", "fonts-a.css", "theme.css", "look.js", "style.css", "app.js", "shell.js", "project.js", "store.js", "tree.js", "examples.js", "distros.js", "vm.js"];
 const xt = root + "node_modules/@xterm/";
 const noMap = (file) => readFileSync(file, "utf8").replace(/\n\/\/# sourceMappingURL=\S+\s*$/, "\n");      // the maps are not shipped
 const VENDOR = { "xterm.js": noMap(xt + "xterm/lib/xterm.mjs"), "xterm-fit.js": noMap(xt + "addon-fit/lib/addon-fit.mjs"), "xterm.css": readFileSync(xt + "xterm/css/xterm.css", "utf8"), "xterm-LICENSE.txt": readFileSync(xt + "xterm/LICENSE", "utf8") };
-const buildJs = `// written by build.mjs\nexport const IMAGE = ${JSON.stringify("/" + imgFile)};\nexport const UNKERNEL = ${JSON.stringify("/" + ukDir + "web.js")};\nexport const KERNEL = ${JSON.stringify("/" + kernelFile)};\nexport const XTERM = "./xterm.js";\nexport const XTERM_FIT = "./xterm-fit.js";\n`;
+const buildJs = `// written by build.mjs\nexport const IMAGES = ${JSON.stringify(IMAGES)};\nexport const UNKERNEL = ${JSON.stringify("/" + ukDir + "web.js")};\nexport const KERNEL = ${JSON.stringify("/" + kernelFile)};\nexport const XTERM = "./xterm.js";\nexport const XTERM_FIT = "./xterm-fit.js";\n`;
 const FONTS = readdirSync(root + "src/fonts").sort().map((f) => "fonts/" + f);      // the woff2 files and their licences, named by fonts.css
 const id = sha(...[...PAGE, ...FONTS].map((f) => readFileSync(root + "src/" + f)), ...Object.values(VENDOR), buildJs).slice(0, 10);
 const b = `b/${id}/`;
@@ -35,7 +46,11 @@ mkdirSync(site + b, { recursive: true });
 for (const f of [...PAGE, ...FONTS]) cpSync(root + "src/" + f, site + b + f);
 for (const [name, text] of Object.entries(VENDOR)) writeFileSync(site + b + name, text);
 writeFileSync(site + b + "build.js", buildJs);
-for (const f of ["icon.svg", "robots.txt", "sw.js"]) cpSync(root + "src/" + f, site + f);      // sw.js at the root: its reach is the folder it sits in
+for (const f of ["icon.svg", "robots.txt"]) cpSync(root + "src/" + f, site + f);
+// sw.js at the root: its reach is the folder it sits in. Its image pattern names the distros of DISTROS
+const sw = readFileSync(root + "src/sw.js", "utf8");
+if (!sw.includes("(@DISTROS@)")) throw new Error("src/sw.js no longer has (@DISTROS@)");
+writeFileSync(site + "sw.js", sw.replace("(@DISTROS@)", `(${DISTROS.map((d) => d.id).join("|")})`));
 
 // a page of src/, with the named references pointed into b/<id>/
 const page = (file, ...refs) => refs.reduce((html, ref) => {
@@ -53,7 +68,10 @@ writeFileSync(site + ukDir + "web.js", sdk.replaceAll(core, '"./_chunks/core.js"
 cpSync(uk + "dist/_chunks/core.mjs", site + ukDir + "_chunks/core.js");
 cpSync(uk + "dist/unkernel.wasm", site + kernelFile);
 for (const f of ["LICENSE", "LICENSE-MIT", "THIRD-PARTY.md"]) cpSync(uk + f, site + ukDir + f + (f.endsWith(".md") ? "" : ".txt"));
-writeFileSync(site + imgFile, image);
+for (const i of images) writeFileSync(site + i.file, i.bytes);
 
-writeFileSync(site + "version.json", JSON.stringify({ built: new Date().toISOString(), page: id, unkernel: version, image: imgFile, bytes: image.length }) + "\n");
-console.log(`dist/site built: page ${b}, unkernel ${version}, ${imgFile} ${(image.length / 1048576).toFixed(1)} MiB`);
+// image and bytes: the default distro's, as before (the deploy script's status reads them)
+const def = images.find((i) => i.id === DEFAULT);
+writeFileSync(site + "version.json", JSON.stringify({ built: new Date().toISOString(), page: id, unkernel: version, image: def.file, bytes: def.bytes.length,
+  images: Object.fromEntries(images.map((i) => [i.id, i.file])) }) + "\n");
+console.log(`dist/site built: page ${b}, unkernel ${version}, ${images.map((i) => `${i.file} ${(i.bytes.length / 1048576).toFixed(1)} MiB`).join(", ")}`);
