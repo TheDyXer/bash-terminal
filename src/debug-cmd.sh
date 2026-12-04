@@ -10,7 +10,7 @@ fi
 S=$D/s.$$
 mkdir -p "$S"
 trap : INT          # a handler, not "ignore": the script gets the default again, and this shell lives to report the end
-read -r _ _ _ _ pgid _ < /proc/$$/stat      # the job's group: what Stop ends
+read -r _ _ _ _ pgid _ < /proc/$$/stat      # the job's group, for the page; Stop finds the session's processes itself
 # one event is one line of tab-separated fields: none of them may hold a tab or a newline
 printf 'start\t%s\t%s\t%s\t%s\n' "$$" "${PWD//[$'\t\n']/ }" "${1//[$'\t\n']/ }" "$pgid" 1<>"$D/ev"
 # this shell is one level more than Run has: the script sees the SHLVL that `bash SCRIPT` gives it

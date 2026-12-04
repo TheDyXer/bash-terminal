@@ -30,10 +30,73 @@ export function parseEvent(line) {
 }
 
 const utf8 = new TextDecoder();      // not fatal: a script's bytes need not be UTF-8
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+/** Stop's work in the Linux. bash -c STOP_SH scan SESS SHELL | kill SESS [PID:START ...]. The session's family is its `debug`
+ *  process and every process below it, found through the parent pids in /proc/PID/stat; a member is known by pid
+ *  and start time, so a pid used again by another process is not one. Never the terminal's shell or anything else
+ *  of the visitor's: they are not below `debug`, and a process group is signalled only when all of it is family.
+ *  scan: prints "fg" when Ctrl+C would reach the session (its group has the terminal and it does not ignore SIGINT,
+ *  as a job put in the background without job control does), else "bg"; then the family, one PID:START a line.
+ *  It runs before Ctrl+C, so what Ctrl+C leaves behind (children that ignore SIGINT) is still known afterwards.
+ *  kill: the given family and what is below it: frozen (STOP, so that nothing it forks gets away), TERM, CONT, up to
+ *  0.3 s, frozen again and KILL; then the session's folder. `debug` itself is never frozen: its shell would report
+ *  the job stopped (and `debug` starts nothing after the script). */
+const STOP_SH = `
+declare -A par grp beg tpg fam
+look() {
+  par=() grp=() beg=() tpg=()
+  local p s f
+  for p in /proc/[0-9]*; do
+    s=; read -r -d '' s 2>/dev/null < "$p/stat"
+    [[ $s ]] || continue
+    s=\${s##*) }; f=($s); p=\${p#/proc/}
+    par[$p]=\${f[1]}; grp[$p]=\${f[2]}; tpg[$p]=\${f[5]}; beg[$p]=\${f[19]}
+  done
+}
+grow() {
+  local p again=1
+  for p in "\${!fam[@]}"; do [[ \${beg[$p]} == "\${fam[$p]}" ]] || unset "fam[$p]"; done
+  while ((again)); do
+    again=0
+    for p in "\${!par[@]}"; do [[ -v fam[$p] || ! -v fam[\${par[$p]}] ]] || { fam[$p]=\${beg[$p]}; again=1; }; done
+  done
+}
+send() {
+  local p g; local -A whole=()
+  for p in "\${!fam[@]}"; do whole[\${grp[$p]}]=1; done
+  for p in "\${!grp[@]}"; do [[ -v fam[$p] ]] || unset "whole[\${grp[$p]}]"; done
+  [[ $1 == STOP ]] || for g in "\${!whole[@]}"; do ((g > 1)) && kill -s "$1" -- "-$g"; done
+  for p in "\${!fam[@]}"; do [[ $1 == STOP && $p == "$S" ]] || kill -s "$1" "$p"; done
+} 2>/dev/null
+S=$1
+look
+if [[ $0 == scan ]]; then
+  # SESS comes from an event, which any program of the visitor's can write: it counts only as a \`debug\` below
+  # the terminal's shell ($2), where the page typed it
+  c=; read -r c 2>/dev/null < "/proc/$S/comm"
+  for ((p = S; p > 1 && p != $2; p = \${par[$p]:-0})); do :; done
+  [[ $c == debug && $p == "$2" && -v beg[$S] ]] && fam[$S]=\${beg[$S]}
+  grow
+  ign=0; [[ -v fam[$S] ]] && while read -r k v; do [[ $k == SigIgn: ]] && ign=$v; done < "/proc/$S/status"
+  [[ -v fam[$S] && \${grp[$S]} == "\${tpg[$S]}" ]] && ! ((16#$ign & 2)) && echo fg || echo bg
+  for p in "\${!fam[@]}"; do echo "$p:\${fam[$p]}"; done
+  exit 0
+fi
+freeze() { for i in 1 2 3 4 5 6 7 8; do n=\${#fam[@]}; send STOP; look; grow; ((\${#fam[@]} == n)) && break; done; }
+for w in "\${@:2}"; do fam[\${w%%:*}]=\${w#*:}; done
+# all get TERM while frozen: a script whose child dies first would start the next one before its own TERM came
+grow; freeze; send TERM; send CONT
+for i in 1 2 3 4 5 6; do sleep 0.05; look; grow; ((\${#fam[@]})) || break; done
+freeze; send KILL
+rm -rf "/tmp/.dbg/s.$S"
+exit 0`;
 
 export class Debugger {
   #vm; #files; #on; #installed = null; #in = null;
   #cwd = new Map();      // sess -> the directory it started in, to name the files of its stops
+  #ended = new Set();    // sessions whose end the handlers have had
+  #stopping = new Map(); // sess -> { killed, done, result }: a session Stop is ending
 
   /** vm: unkernel's handle. files: { hook, cmd }: the texts of src/debug-hook.sh and src/debug-cmd.sh.
    *  on: { start({ sess, cwd, script, path, pgid }), stop(stop), end({ sess, status }) }
@@ -69,7 +132,14 @@ export class Debugger {
     const ev = parseEvent(line);
     if (!ev) return;
     const { kind, ...e } = ev;
-    if (kind === "start") { this.#cwd.set(e.sess, e.cwd); e.path = toProject(e.script, e.cwd); }
+    const st = this.#stopping.get(e.sess);
+    // a session being stopped runs free from every stop (its EXIT trap's commands stop too), and the page sees none
+    if (kind === "stop" && st) return void this.resume(e, "x").catch(() => {});
+    if (kind === "end") {
+      if (st?.killed) return;      // too late: Stop has reported this end
+      this.#over(e.sess); st?.done();
+    }
+    if (kind === "start") { this.#ended.delete(e.sess); this.#cwd.set(e.sess, e.cwd); e.path = toProject(e.script, e.cwd); }
     if (kind === "stop") e.path = toProject(e.src, this.#cwd.get(e.sess));
     if (kind === "end") this.#cwd.delete(e.sess);
     const fn = this.#on?.[kind];
@@ -81,6 +151,44 @@ export class Debugger {
     if (!this.#in) throw new Error("the debugger is not installed");
     if (!Number.isSafeInteger(stop?.pid) || !Number.isSafeInteger(stop?.sess) || !REPLY.test(text)) throw new Error(`not a reply: ${text}`);
     return this.#in.write(`${stop.pid} ${stop.sess} ${text}\n`);
+  }
+
+  /** Ends a session and everything it started, and nothing else. From now on each of its stops is answered "x"
+   *  (an EXIT trap still runs). When the session has the terminal, Ctrl+C (pty.write("\x03")), as a person would,
+   *  and up to 1000 ms for its end; at a prompt nothing is typed, so a half-typed line stays. Then what is left of
+   *  its family (STOP_SH) is killed and its folder removed. Without an end event, on.end({ sess, status: null }).
+   *  -> { ended }: true when the session ended by itself after Ctrl+C, or had already ended. */
+  async stop(pty, sess) {
+    if (!Number.isSafeInteger(sess) || sess < 2) throw new Error("not a session");
+    if (this.#stopping.has(sess)) return this.#stopping.get(sess).result;      // Stop pressed twice
+    const st = { killed: false, done: null, result: null }, ended = new Promise((ok) => (st.done = ok));
+    this.#stopping.set(sess, st);
+    return (st.result = this.#stop(pty, sess, st, ended));
+  }
+
+  async #stop(pty, sess, st, ended) {
+    try {
+      const sh = (phase, words) => this.#vm.exec("bash", ["-c", STOP_SH, phase, String(sess), ...words]);
+      const [where, ...family] = (await sh("scan", [String(pty.pid)])).stdout.split("\n").filter(Boolean);
+      // over and reported: nothing to do (an end event alone is not enough: any program can write one)
+      if (!family.length && this.#ended.has(sess)) return { ended: true };
+      if (where === "fg") await pty.write("\x03");
+      // no family: `debug` is gone already, and its end may still be on the way
+      const got = (where === "fg" || !family.length) && await Promise.race([ended.then(() => true), sleep(1000)]);
+      st.killed = !got;
+      await sh("kill", family);      // also after an end: background children ignore Ctrl+C, as with Run
+      if (got) return { ended: true };
+      this.#over(sess); this.#cwd.delete(sess);
+      const fn = this.#on?.end;
+      if (fn) queueMicrotask(() => fn({ sess, status: null }));
+      return { ended: false };
+    } finally { this.#stopping.delete(sess); }
+  }
+
+  /** a session ended; the oldest are forgotten, so forged end events cannot fill the memory */
+  #over(sess) {
+    this.#ended.delete(sess); this.#ended.add(sess);
+    if (this.#ended.size > 1000) this.#ended.delete(this.#ended.values().next().value);
   }
 
   /** -> { vars, locals, cut }: the variables at the stop (a Map of parseDeclare), the stopped function's local names

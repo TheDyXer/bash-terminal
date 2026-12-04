@@ -237,4 +237,151 @@ for (const image of images()) describe(image.name, () => {
     await until(() => seen.includes("Hello, Ben"));
     await assert.rejects(shell.debug("-c"), /not a file name/);
   });
+
+  // Stop. What may be left: the processes the visitor started outside the session (keep), the terminal's shells.
+  const keep = new Set();
+  let heldStop = null;
+  const hold = (line) => (s) => (line === undefined || s.line === line ? ((heldStop = s), null) : "s");
+  /** -> [[pid, comm, cmdline]] of every `sleep`, `debug` and `bash X.sh` but keep, and but the image's boot script's
+   *  own `sleep 1` (its parent is a kw-init that is not pid 1; an orphan's parent is pid 1, also named kw-init) */
+  const procs = async () => (await sh(`for p in /proc/[0-9]*; do u=$(cut -d' ' -f4 $p/stat); printf '%s\\t%s\\t%s\\t%s\\n' "\${p#/proc/}" "$(cat $p/comm)" "$(tr '\\0' ' ' < $p/cmdline)" "$u $(cat /proc/$u/comm)"; done 2>/dev/null; true`))
+    .split("\n").map((l) => l.split("\t")).filter(([pid, c, a, up]) => !keep.has(+pid) && !(up?.endsWith(" kw-init") && up !== "1 kw-init") && (c === "sleep" || c === "debug" || /^bash \S+\.sh/.test(a ?? "")))
+    .map((p) => p.slice(0, 3));
+  const sleeping = async (n) => { while ((await procs()).filter(([, c]) => c === "sleep").length < n) await sleep(25); };
+  /** what Stop must leave: the session's end reported once, none of its stops shown after Stop, nothing of it left */
+  async function afterStop(sess, stopsBefore, status, what) {
+    assert.deepEqual(ends.filter((e) => e.sess === sess).map((e) => e.status), [status], `${what}: its end`);
+    assert.equal(stops.filter((s) => s.sess === sess).length, stopsBefore, `${what}: a stop shown after Stop`);
+    assert.deepEqual(await procs(), [], `${what}: left behind`);
+    assert.equal(await sh("ls -A /tmp/.dbg | tr '\\n' ' '"), "chan.pid ev ", `${what}: the folders`);
+    for (const p of keep) assert.equal(await sh(`[ -d /proc/${p} ] && echo alive`), "alive\n", `${what}: the visitor's own program`);
+  }
+  const mine = (sess) => stops.filter((s) => s.sess === sess).length;
+
+  test("Stop: held at a stop, in a pipeline's copy, running free and under the trap, with children, in a read, catching INT, with an EXIT trap; job control on and off", async (t) => {
+    keep.add(+/keep=(\d+)/.exec((await typed("sleep 7777 & echo keep=$!")).out)[1]);
+    const started = () => seen.includes("started");
+    const cases = [      // command, its answers, ready to be stopped, sleeps it has by then, ends by Ctrl+C
+      ["t.sh x", hold(11), () => heldStop, 0, true],
+      ["t.sh x", hold(15), () => heldStop?.sub > 0, 0, true],
+      ["busy.sh", () => "x", started, 1, true],
+      ["busy.sh", () => "c 99", started, 1, true],
+      ["child.sh", () => "x", started, 2, true],
+      ["reads.sh", () => "x", () => seen.includes("Name: "), 0, true],
+      ["trapint.sh", () => "x", started, 0, false],
+      ["trapint.sh", () => "s", started, 0, false],      // stepped: after Ctrl+C its INT trap's commands stop, Stop answers them
+      ["trapall.sh", () => "x", started, 0, false],      // TERM caught too: only KILL ends it
+      ["byeexit.sh", hold(5), () => heldStop, 0, true],
+    ];
+    for (const prefix of ["", "set +m; "]) for (const [cmd, pol, ready, sleeps, byCtrlC] of cases) await t.test(prefix + cmd, async () => {
+      const what = prefix + cmd, n0 = starts.length;
+      policy = pol; heldStop = null; seen = "";
+      await pty.write(`${prefix}debug ${cmd}\n`);
+      await until(() => starts.length > n0 && ready());      // A11: this case's session, not the one before
+      await sleeping(sleeps);
+      const { sess } = starts.at(-1), before = mine(sess);
+      assert.deepEqual(await dbg.stop(pty, sess), { ended: byCtrlC }, what);
+      await afterStop(sess, before, byCtrlC ? 130 : null, what);
+      if (cmd === "byeexit.sh") {      // its EXIT trap ran to its end, its stops answered by Stop
+        assert.match(clean(seen), /bye from EXIT/);
+        assert.equal(await sh("ls made-by-script.txt 2>&1 >/dev/null | wc -l"), "1\n");
+      }
+      assert.match((await typed("echo alive-$((6*7))")).out, /alive-42/, `the terminal after ${what}`);
+    });
+    await typed("set -m");
+    // a second debug of the same script, as the page starts it, runs as before
+    const plain = await typed("bash t.sh"), e0 = ends.length;
+    policy = () => "s"; stops = []; seen = "";
+    assert.deepEqual(await shell.debug("t.sh"), { busy: false });
+    await until(() => ends.length > e0);
+    assert.equal(ends.at(-1).status, plain.status);
+    assert.equal(stops.length, 26);
+  });
+
+  test("Stop with job control off in a nested bash: the script and its background child end, both shells live", async () => {
+    const outer = (await typed("echo $$")).out;
+    const prompt = async (line) => { seen = ""; await pty.write(line); await until(() => /⇒ $/.test(clean(seen))); };
+    await prompt("bash\n");      // typed before the prompt, a line would be shown twice
+    const inner = (await typed("set +m; echo $$")).out;
+    assert.notEqual(inner, outer);
+    // a program of the visitor's in the inner shell's own group, which is also the session's group
+    const own = +/own=(\d+)/.exec((await typed("sleep 8888 & echo own=$!")).out)[1];
+    keep.add(own);
+    for (const [cmd, sleeps, byCtrlC] of [["busy.sh", 1, true], ["trapall.sh", 0, false]]) {
+      const n0 = starts.length;
+      policy = () => "x"; seen = "";
+      await pty.write(`debug ${cmd}\n`);
+      await until(() => starts.length > n0 && seen.includes("started"));
+      await sleeping(sleeps);
+      const { sess } = starts.at(-1), before = mine(sess);
+      assert.deepEqual(await dbg.stop(pty, sess), { ended: byCtrlC }, cmd);
+      await afterStop(sess, before, byCtrlC ? 130 : null, `nested ${cmd}`);
+      assert.equal((await typed("echo $$")).out, inner);
+    }
+    await sh(`kill ${own}`);
+    keep.delete(own);
+    await prompt("exit\n");
+    assert.equal((await typed("echo $$")).out, outer);
+  });
+
+  test("Stop of a debug in the background types nothing: a half-typed line stays", async () => {
+    for (const [prefix, pol, ready] of [["", () => "x", () => seen.includes("started")], ["set +m; ", hold(), () => heldStop]]) {
+      const n0 = starts.length;
+      policy = pol; heldStop = null; seen = "";
+      await pty.write(`${prefix}debug busy.sh &\n`);
+      await until(() => starts.length > n0 && ready());
+      await sleeping(prefix ? 0 : 1);
+      await pty.write("echo ty");
+      const { sess } = starts.at(-1), before = mine(sess);
+      assert.deepEqual(await dbg.stop(pty, sess), { ended: false }, prefix);
+      await afterStop(sess, before, null, `${prefix}debug busy.sh &`);
+      seen = "";
+      await pty.write("ped-$((6*7))\n");
+      await until(() => clean(seen).includes("typed-42"));
+    }
+    await typed("set -m");
+  });
+
+  test("Stop after the end changes nothing: no second end, nothing typed", async () => {
+    const n0 = starts.length;
+    policy = () => "x";
+    await typed("debug t.sh x");      // the end event may be here already or still on its way
+    const { sess } = starts[n0];
+    await pty.write("echo ty");
+    assert.deepEqual(await dbg.stop(pty, sess), { ended: true });
+    assert.deepEqual(ends.filter((e) => e.sess === sess).map((e) => e.status), [0]);
+    assert.deepEqual(await dbg.stop(pty, sess), { ended: true });
+    seen = "";
+    await pty.write("ped-$((6*7))\n");
+    await until(() => clean(seen).includes("typed-42"));
+    await assert.rejects(dbg.stop(pty, 1), /not a session/);
+  });
+
+  test("Stop pressed twice ends once; a forged end does not make Stop skip a running session", async () => {
+    const n0 = starts.length;
+    policy = () => "x"; seen = "";
+    await pty.write("debug busy.sh\n");
+    await until(() => starts.length > n0 && seen.includes("started"));
+    await sleeping(1);
+    const { sess } = starts.at(-1);
+    await vm.exec("sh", ["-c", 'printf "end\\t%s\\t0\\n" "$0" > /tmp/.dbg/ev', String(sess)]);
+    await until(() => ends.some((e) => e.sess === sess));
+    const [a, b] = await Promise.all([dbg.stop(pty, sess), dbg.stop(pty, sess)]);
+    assert.deepEqual([a, b], [{ ended: true }, { ended: true }]);
+    assert.deepEqual(ends.filter((e) => e.sess === sess).map((e) => e.status), [0, 130]);
+    assert.deepEqual(await procs(), []);
+    assert.match((await typed("echo alive-$((6*7))")).out, /alive-42/);
+    await sh(`kill ${[...keep].join(" ")}`);
+    keep.clear();
+  });
+
+  test("Stop of a forged session ends nothing: a program named debug that the terminal did not start lives", async () => {
+    const fake = +(await sh('mkdir -p /tmp/fake && cp /bin/sleep /tmp/fake/debug && { /tmp/fake/debug 999 </dev/null >/dev/null 2>&1 & echo $!; }'));
+    await vm.exec("sh", ["-c", 'printf "start\\t%s\\t/tmp\\tt.sh\\t%s\\n" "$0" "$0" > /tmp/.dbg/ev', String(fake)]);
+    await until(() => starts.some((e) => e.sess === fake));
+    assert.deepEqual(await dbg.stop(pty, fake), { ended: false });
+    assert.equal(await sh(`cat /proc/${fake}/comm`), "debug\n");
+    assert.deepEqual(ends.filter((e) => e.sess === fake).map((e) => e.status), [null]);
+    await sh(`kill ${fake}; rm -rf /tmp/fake`);
+  });
 });
