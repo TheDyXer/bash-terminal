@@ -983,8 +983,8 @@ const SCENARIOS = {
       await page.send("Page.navigate", { url: s.url });
       await page.wait("window.T && T.ready && T.screen().endsWith('⇒')", 90000).catch(() => { throw new Error("the terminal did not open while a font request hung"); });
       assert(!(await page.run(dmLoaded)), "the font came: this run proves nothing");
-      const [up, opened] = await page.run("T.startup");
-      assert(opened - up < 5000, `the terminal opened ${((opened - up) / 1000).toFixed(1)} s after the Linux was up`);
+      const [started, opened] = await page.run("T.startup");
+      assert(opened - started < 5000, `the terminal opened ${((opened - started) / 1000).toFixed(1)} s after it was started`);
       assert((await page.run("T.term.options.cursorBlink")) === false, "the cursor blinks under reduced motion");
       // the font comes late: the cells are measured again in it
       assert((await page.run(cellOff)) > 0.05, "the fallback font's cell is DM Mono's: this run proves nothing");

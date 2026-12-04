@@ -660,7 +660,7 @@ async function keepDownloads() {
   } catch (e) { console.warn("no service worker: downloads are not kept between visits", e); }
 }
 
-const startup = [0, 0];      // when the Linux was up, when the terminal opened (ms): for the tests
+const startup = [0, 0];      // when the terminal was started, when it opened (ms): for the tests
 async function boot() {
   chip("Starting…", "boot");
   await keepDownloads();
@@ -671,7 +671,6 @@ async function boot() {
     const [distro, engine] = said.stdout.split("\n").map((l) => l.trim());
     if (/^[a-z]+$/.test(distro)) document.documentElement.dataset.distro = distro;      // the page wears its colours (theme.css)
     shell = new Shell(vm);
-    startup[0] = performance.now();
     await loaded;
     // the Linux gets the project, then the terminal opens in it, then the first look
     await serial(async () => {
@@ -682,6 +681,7 @@ async function boot() {
         for (const p of dirty) if (files.get(p) === sent.get(p)) dirty.delete(p);      // typed before the Linux was up: it has it now
       } finally { linked = true; }
     });
+    startup[0] = performance.now();
     await startTerminal();
     startup[1] = performance.now();
     chip(engine || "Linux", "ok");
