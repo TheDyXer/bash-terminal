@@ -7,6 +7,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { createKernel } from "unkernel";
 import { Shell, PROJECT } from "../src/shell.js";
 import { Debugger, parseEvent, HOOK_PATH, CMD_PATH } from "../src/debugger.js";
+import { decide, reply, bpLine } from "../src/steps.js";
 import { images } from "./images.mjs";
 
 const src = (f) => readFileSync(new URL("../src/" + f, import.meta.url), "utf8");
@@ -17,6 +18,12 @@ const FIXTURES = readdirSync(FX, { recursive: true }).map((p) => p.replaceAll("\
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clean = (s) => s.replace(/\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\r/g, "");
 const seq = (stops) => stops.map((s) => s.path + ":" + s.line + (s.sub ? "*" : "")).join(" ");
+/** a real breakpoint list for "NAME args": "c" and up to three lines of the fixture that hold a command */
+function bpsOf(cmd) {
+  const text = FIXTURES.find((f) => f.path === cmd.split(" ")[0]).text.split("\n");
+  const lines = text.flatMap((t, i) => (i > 0 && bpLine(text.join("\n"), i + 1) === i + 1 ? [i + 1] : []));
+  return "c " + [...new Set([lines[1], lines[lines.length >> 1], lines.at(-1)])].filter(Boolean).join(" ");
+}
 
 test("the shell files have Unix line ends (a carriage return would break the installed hook)", () => {
   for (const f of [FILES.hook, FILES.cmd, ...FIXTURES.map((x) => x.text)]) assert.ok(!f.includes("\r"));
@@ -41,14 +48,17 @@ for (const image of images()) describe(image.name, () => {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(25)) if (what()) return;
     throw new Error("timed out; the terminal showed:\n" + clean(seen).slice(-1500));
   };
-  /** types `cmd; echo M<n>K=$?` -> { out, status }: what came between the typed line and the marker */
+  /** types `cmd; echo M<n>K=$?` -> { out, status }: what came between the typed line and the marker.
+   *  A line typed before the shell is back at its prompt is shown twice: by the terminal as it comes, then again by
+   *  readline. So the output starts after the LAST showing of the line before the marker (the line itself has `=$?`,
+   *  the marker digits, so the two are never mixed up). */
   async function typed(cmd, ms) {
     const mark = `M${++n}K`, re = new RegExp(`${mark}=(\\d+)`);
     seen = "";
     await pty.write(`${cmd}; echo ${mark}=$?\n`);
     await until(() => re.test(clean(seen)), ms);
-    const text = clean(seen), from = text.indexOf("\n", text.indexOf(`echo ${mark}=$?`)) + 1, m = re.exec(text.slice(from));
-    return { out: text.slice(from, from + m.index), status: +m[1] };
+    const text = clean(seen), m = re.exec(text), from = text.indexOf("\n", text.lastIndexOf(`echo ${mark}=$?`, m.index)) + 1;
+    return { out: text.slice(from, m.index), status: +m[1] };
   }
   /** a debug session to its end: the stops it made (each answered by pol), and its end event */
   async function session(cmd, pol) {
@@ -127,7 +137,7 @@ for (const image of images()) describe(image.name, () => {
       ["lastarg.sh"], ["xtrace.sh"], ["extdebug.sh"], ["ifs.sh"], ["env.sh"], ["files.sh x 'y z'"]]) {
       const tail = input ? ` <<< ${input}` : "";
       const plain = await typed(`bash ${cmd}${tail}`), plainFiles = await made();
-      for (const pol of ["s", "c 99"]) {
+      for (const pol of ["s", "n", "o", bpsOf(cmd), "c 99"]) {
         const d = await session(`debug ${cmd}${tail}`, () => pol);
         assert.equal(d.out, plain.out, `${cmd} [${pol}]`);
         assert.equal(d.status, plain.status, `${cmd} [${pol}]`);
@@ -153,10 +163,103 @@ for (const image of images()) describe(image.name, () => {
     for (const pol of ["s", "c 99"]) {
       const d = await session("debug verbose.sh", () => pol);
       assert.notEqual(d.out, plainV.out);
-      assert.equal(d.out.split("\n").filter((l) => !/^\{ .*__dbg_x/.test(l)).join("\n"), plainV.out, `verbose.sh [${pol}]`);
+      assert.equal(d.out.split("\n").filter((l) => !/^\{ .*__dbg_[xy]/.test(l)).join("\n"), plainV.out, `verbose.sh [${pol}]`);
     }
     const stepped = await session("debug introspect.sh", () => "s");
     assert.match(stepped.out, /^flags=hBT\ntrap -- '\{ __dbg_q/);
+    // set -a exports the hook's own names too; a trace sent to another fd (BASH_XTRACEFD) shows the hook's commands
+    assert.equal((await typed("bash allexport.sh")).out, "0\n");
+    assert.match((await session("debug allexport.sh", () => "s")).out, /^[1-9]\d*\n$/);
+    const plainX = (await typed("bash xtracefd.sh")).out.split("\n"), traced = (await session("debug xtracefd.sh", () => "s")).out.split("\n");
+    assert.ok(traced.length > plainX.length);
+    let i = 0;
+    for (const l of traced) if (l === plainX[i]) i++;
+    assert.equal(i, plainX.length, "every line of Run's, in its order");
+  });
+
+  test("stdout, stderr and the exit status each the same as bash, in every mode; a script's functions and aliases named like the hook's builtins stay the script's", async (t) => {
+    const run = async (cmd, input) => {
+      const r = await Promise.race([vm.exec("bash", ["-c", cmd], { cwd: PROJECT, input }), sleep(20000).then(() => null)]);
+      return r && { out: r.stdout, err: r.stderr, status: r.exitCode };      // null: it hung
+    };
+    const list = [["t.sh world two"], ["sete.sh"], ["exit5.sh"], ["traps.sh"], ["reads.sh", "Anna\n"], ["syntax.sh"], ["execs.sh"],
+      ["lastarg.sh"], ["xtrace.sh"], ["extdebug.sh"], ["ifs.sh"], ["noclobber.sh"], ["tmout.sh"], ["same/main.sh"],
+      ...FIXTURES.filter((f) => f.path.startsWith("shadow/")).map((f) => [f.path])];
+    for (const [cmd, input] of list) await t.test(cmd, async () => {
+      const plain = await run(`bash ${cmd}`, input);
+      for (const pol of ["s", "n", "o", bpsOf(cmd), "c 99", "x"]) {
+        policy = () => pol;
+        assert.deepEqual(await run(`debug ${cmd}`, input), plain, `${cmd} [${pol}]`);
+      }
+    });
+    // and the variables: at the last line (top level) the dump is whole and there are no locals
+    for (const { path } of FIXTURES.filter((f) => f.path.startsWith("shadow/"))) await t.test(path + ": variables", async () => {
+      const last = +bpsOf(path).split(" ").at(-1);
+      const at = new Promise((ok) => { policy = (s) => (s.line === last ? (ok(s), null) : "s"); });
+      const done = run(`debug ${path}`);
+      const s = await Promise.race([at, sleep(20000).then(() => null)]);
+      assert.ok(s, "no stop at the last line");
+      try {
+        const r = await dbg.read(s);
+        assert.ok(r.vars.has("PATH") && r.locals === null, `${[...r.vars.keys()].slice(0, 3)} / ${r.locals}`);
+      } finally { dbg.resume(s, "x"); await done; }
+    });
+  });
+
+  test("two files sourced by the same name from two folders are each themselves, also to a breakpoint", async () => {
+    assert.equal(seq((await session("debug same/main.sh", () => "s")).stops),
+      "same/main.sh:3 same/main.sh:4 same/d1/x.sh:1 same/d1/x.sh:2 same/main.sh:5 same/main.sh:6 same/d2/x.sh:1 same/d2/x.sh:2 same/main.sh:7");
+    // Continue from the first stop, as the page does it (decide): the hook stops on line 2 of both files, the page
+    // shows only the one the breakpoint is in
+    for (const file of ["same/d2/x.sh", "same/d1/x.sh"]) {
+      const bps = new Map([[file, new Set([2])]]), shown = [];
+      let intent = null, prev = null;
+      const d = await session("debug same/main.sh", (s) => {
+        intent ??= { sess: s.sess, mode: "c", from: s, bps };
+        const r = prev ? decide(s, prev, intent) : null;      // the first stop is where Continue was pressed
+        prev = s;
+        if (r !== null) return r;
+        shown.push(s);
+        return reply("c", bps);
+      });
+      assert.equal(seq(d.stops), "same/main.sh:3 same/d1/x.sh:2 same/d2/x.sh:2");
+      assert.equal(seq(shown), `same/main.sh:3 ${file}:2`);
+    }
+  });
+
+  test("the variables under set -C; a stop held longer than the script's TMOUT; the dump files of finished stops are emptied", async () => {
+    const at7 = new Promise((ok) => { policy = (s) => (s.line === 7 ? (ok(s), null) : "s"); });
+    const runC = typed("debug noclobber.sh"), s7 = await at7;
+    try { assert.equal((await dbg.read(s7)).vars.get("x")?.value, "3"); } finally { dbg.resume(s7, "x"); await runC; }
+
+    const d = await session("debug tmout.sh", (s) => (s.line === 4 ? (setTimeout(() => dbg.resume(s, "s"), 2500), null) : "s"));
+    assert.equal(seq(d.stops), "tmout.sh:3 tmout.sh:4 tmout.sh:5 tmout.sh:6");
+
+    // t.sh at line 18: its pipeline and $( ) copies have stopped and ended; their dumps are empty files now
+    const at18 = new Promise((ok) => { policy = (s) => (s.line === 18 ? (ok(s), null) : "s"); });
+    const runT = typed("debug t.sh x"), s18 = await at18;
+    const dir = `/tmp/.dbg/s.${s18.sess}`;
+    try {
+      assert.ok(+(await sh(`ls ${dir} | grep -c '^v\\.'`)) > 1, "copies stopped");
+      assert.equal(await sh(`cd ${dir} && find . -size +0 \\( -name 'v.*' -o -name 'l.*' \\) | sort`), `./l.${s18.pid}\n./v.${s18.pid}\n`);
+    } finally { dbg.resume(s18, "x"); await runT; }
+  });
+
+  test("one event stays under the 4096 bytes a pipe writes whole: a long path or command is cut, counted in bytes", async () => {
+    // folders of two-byte letters: one path under 3000 bytes, one over
+    const seg = "é".repeat(100), mk = (n) => `${PROJECT}/deep/${Array(n).fill(seg).join("/")}`;
+    for (const [dir, whole] of [[mk(14), true], [mk(16), false]]) {
+      await vm.exec("sh", ["-c", 'mkdir -p "$0" && printf "echo %s\\n" "$1" > "$0/s.sh"', dir, "ü".repeat(600)]);
+      const n0 = stops.length, e0 = ends.length;
+      policy = () => "s";
+      await vm.exec("bash", ["-c", 'LC_ALL=C.UTF-8 debug "$0"', `${dir}/s.sh`], { cwd: PROJECT });
+      await until(() => ends.length > e0, 10000);
+      const s = stops[n0];
+      assert.equal(s.src, whole ? `${dir}/s.sh` : "(path too long)");
+      assert.ok(Buffer.byteLength(s.cmd) <= 502, "the command: 500 bytes and at most one cut letter");
+      assert.equal(starts.find((e) => e.sess === s.sess)?.script, "(path too long)", "the start event's path: over 2000 bytes");
+    }
+    await sh("rm -rf deep");
   });
 
   test("a script named with a tab is stepped to its end; forged event lines are dropped", async () => {

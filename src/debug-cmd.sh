@@ -11,8 +11,11 @@ S=$D/s.$$
 mkdir -p "$S"
 trap : INT          # a handler, not "ignore": the script gets the default again, and this shell lives to report the end
 read -r _ _ _ _ pgid _ < /proc/$$/stat      # the job's group, for the page; Stop finds the session's processes itself
-# one event is one line of tab-separated fields: none of them may hold a tab or a newline
-printf 'start\t%s\t%s\t%s\t%s\n' "$$" "${PWD//[$'\t\n']/ }" "${1//[$'\t\n']/ }" "$pgid" 1<>"$D/ev"
+# one event is one line of tab-separated fields: none of them may hold a tab or a newline, and the line stays under
+# the 4096 bytes a pipe writes whole (lengths in bytes: LC_ALL=C, local, so the script's locale is not touched)
+field() { local LC_ALL=C; REPLY=${1//[$'\t\n']/ }; ((${#REPLY} <= 2000)) || REPLY='(path too long)'; }
+field "$PWD"; cwd=$REPLY; field "$1"
+printf 'start\t%s\t%s\t%s\t%s\n' "$$" "$cwd" "$REPLY" "$pgid" 1<>"$D/ev"
 # this shell is one level more than Run has: the script sees the SHLVL that `bash SCRIPT` gives it
 SHLVL=$((SHLVL - 1)) BASH_ENV=/usr/local/lib/bash-debug/hook.sh bash "$@"
 st=$?

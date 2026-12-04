@@ -139,7 +139,12 @@ export class Debugger {
       if (st?.killed) return;      // too late: Stop has reported this end
       this.#over(e.sess); st?.done();
     }
-    if (kind === "start") { this.#ended.delete(e.sess); this.#cwd.set(e.sess, e.cwd); e.path = toProject(e.script, e.cwd); }
+    if (kind === "start") {
+      this.#ended.delete(e.sess); this.#cwd.delete(e.sess); this.#cwd.set(e.sess, e.cwd);
+      // forged starts never end: the oldest go (a stop's src is absolute, so without its cwd it still finds its file)
+      if (this.#cwd.size > 256) this.#cwd.delete(this.#cwd.keys().next().value);
+      e.path = toProject(e.script, e.cwd);
+    }
     if (kind === "stop") e.path = toProject(e.src, this.#cwd.get(e.sess));
     if (kind === "end") this.#cwd.delete(e.sess);
     const fn = this.#on?.[kind];
