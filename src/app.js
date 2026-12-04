@@ -55,13 +55,24 @@ function setState(text, kind) { if ($("state").textContent !== text) $("state").
 function chip(text, kind) { $("engine").textContent = text; $("engine").dataset.kind = kind; }
 // One bar for every notice: one that comes while another is shown goes on a line of its own after it, so none hides
 // another (the other tab's least of all); closed, the next one starts it anew. The reload key stays while a notice
-// that wants it is there.
-function notice(text, reload) {
+// that wants it is there. linux: the notice is about the Linux that runs or ran, and goes once another one has started.
+const aboutLinux = new Set();
+function notice(text, reload, linux) {
   const now = $("notice").hidden ? "" : $("notice-text").textContent;
+  if (linux) aboutLinux.add(text);
   if (now.split("\n").includes(text)) return;
   $("notice-text").textContent = now ? now + "\n" + text : text;
   if (reload || !now) $("notice-do").hidden = !reload;
   $("notice").hidden = false;
+}
+// another Linux has started: what was said about the one before is no longer true. The others stay; every notice
+// that wants a reload is about a Linux, so the reload key goes
+function forgetLinux() {
+  const rest = $("notice").hidden ? [] : $("notice-text").textContent.split("\n").filter((l) => !aboutLinux.has(l));
+  aboutLinux.clear();
+  $("notice-text").textContent = rest.join("\n");
+  $("notice").hidden = !rest.length;
+  $("notice-do").hidden = true;
 }
 function fail(e) { setState(shown(e && e.message || e), "err"); }
 // what bash -n says about the open script; what a look or a failed write had to say (stays until the visitor types); whether the "terminal is busy" message is up
@@ -674,18 +685,26 @@ async function keepDownloads() {
 const startup = [0, 0];      // when the terminal was started, when it opened (ms): for the tests
 const CHOSEN = "bash.distro", STARTED = "bash.started";      // the distro to start; the ids started in this browser before (a JSON list)
 const LEFT = "Installed programs and grey files stay behind.";      // what a switch does not take along: said once the new Linux runs, until the visitor types
-let running = "";      // the id of the Linux that runs
+let running = "", lastGood = "";      // the id of the Linux that runs; of the last one that started (a failed start goes back to it)
 let vm = null, life = null;      // its kernel; the start it came from (a Linux of an older start ends without a word)
 let chosen = "", starting = "", picking = false;      // what the picker shows; the distro being started; a click being answered
 const remembered = (key) => { try { return localStorage.getItem(key); } catch { return null; } };      // storage switched off: nothing remembered
 const remember = (key, value) => { try { localStorage.setItem(key, value); } catch { /* storage switched off: kept for this visit only */ } };
+// a tab that keeps nothing keeps no choice either: the first tab would start it at its next reload
+const choose = (id) => { if (keeps) remember(CHOSEN, id); };
 const startedIds = () => { try { return [JSON.parse(remembered(STARTED))].flat().filter((s) => typeof s === "string"); } catch { return []; } };
-// the status line while a distro starts; one the build has no image for gets the plain line, and start() says why it did not start
-const startLine = (d) => startText(d, !startedIds().includes(d.id) && IMAGES[d.id]?.start > 0, IMAGES[d.id]?.start);
+// the status line while a distro starts; one the build has no image for gets the plain line, and start() says why it did not start.
+// "kept for next time" only where a service worker keeps the download
+const startLine = (d) => startText(d, !startedIds().includes(d.id) && IMAGES[d.id]?.start > 0, IMAGES[d.id]?.start, !!navigator.serviceWorker?.controller);
+// the Linux before a switch gets LIMIT ms for each answer: late(p) is p's answer, or `then` when none came in time
+const LIMIT = 5000, LATE = {};
+const late = (p, then = LATE) => Promise.race([p, new Promise((ok) => setTimeout(() => ok(then), LIMIT))]);
 
 // ---------- the distro picker: five buttons in a wide band, one menu in a narrower one (style.css shows one of them) ----------
+// what a switch leaves behind is said before it: on each button, and with the menu (index.html)
+const STAYS = $("distro-about").textContent;
 $("distros").insertAdjacentHTML("afterbegin", DISTROS.map((d) =>
-  `<button data-d="${esc(d.id)}" aria-pressed="false" title="${esc(d.title || `${d.name}, ${d.pm}`)}"><i></i>${esc(d.name)} <small>${esc(d.pm)}</small></button>`).join(""));
+  `<button data-d="${esc(d.id)}" aria-pressed="false" title="${esc(`${d.title || `${d.name}, ${d.pm}`}. ${STAYS}`)}"><i></i>${esc(d.name)} <small>${esc(d.pm)}</small></button>`).join(""));
 // on a phone the menu shares its row with the keys: its options say the name only
 const menuText = () => { const phone = document.documentElement.classList.contains("phone"); for (const [i, d] of DISTROS.entries()) $("distro").options[i].text = phone ? d.name : `${d.name} · ${d.pm}`; };
 $("distro").innerHTML = DISTROS.map((d) => `<option value="${esc(d.id)}"></option>`).join("");
@@ -701,63 +720,99 @@ function showPicker() {
   menu.value = chosen; menu.disabled = !!starting; menu.setAttribute("aria-busy", !!starting);
 }
 $("distros").addEventListener("click", (e) => { const b = e.target.closest("button[data-d]"); if (b) switchTo(b.dataset.d); });
-$("distro").addEventListener("change", (e) => switchTo(e.target.value));
+// The menu by keyboard: a key that moves its value (an arrow, Home, End, Page Up or Down, a letter) fires change at
+// once. That value waits for Enter, and the status line says so; Escape or leaving the menu brings back the chosen
+// one. A pick with the mouse, by touch or in the open list has no such key before it, and switches at once.
+const WAITS = "Press Enter to start";
+let keyed = false;      // the last key on the menu moved its value
+const unwait = () => { keyed = false; if (note.startsWith(WAITS)) say(""); };
+$("distro").addEventListener("pointerdown", () => { keyed = false; });
+$("distro").addEventListener("keydown", (e) => {
+  const menu = e.target;
+  if (e.key === "Enter") { const id = menu.value; unwait(); if (id !== chosen) { e.preventDefault(); switchTo(id); } }
+  else if (e.key === "Escape") { unwait(); showPicker(); }
+  else if (e.altKey || e.key === "F4" || e.key === " ") keyed = false;      // they open the list: a pick there is confirmed there
+  else if (/^(Arrow|Page|Home$|End$)/.test(e.key) || (e.key.length === 1 && !e.ctrlKey && !e.metaKey)) keyed = true;
+});
+$("distro").addEventListener("change", (e) => {
+  if (!keyed) return switchTo(e.target.value);
+  const to = DISTROS.find((d) => d.id === e.target.value), now = DISTROS.find((d) => d.id === chosen);
+  say(`${WAITS} ${to.name}, or Escape to stay on ${now.name}`);
+});
+$("distro").addEventListener("blur", (e) => { if (e.target.value !== chosen && !starting) { unwait(); showPicker(); } });
 
-async function beforeSwitch() {}      // a debug session is ended here, before its Linux goes (the debugger fills this in)
-/** The one switch, from a button or the menu: typed text into the store, the old Linux stopped, the chosen one started
- *  with the project from the page's copy. A program in the terminal: asked first, and No changes nothing. */
+// a debug session is ended here, after the question and before its Linux goes (the debugger fills this in); false stops the switch
+async function beforeSwitch() {}
+/** The one switch, from a button or the menu. A program in the terminal: asked first, and No changes nothing and
+ *  calls nothing. Then typed text into the store, the old Linux stopped, the chosen one started with the project
+ *  from the page's copy. */
 async function switchTo(id) {
   const distro = DISTROS.find((d) => d.id === id);
   if (!distro || picking || starting || id === running) return showPicker();
   picking = true;
   try {
-    await beforeSwitch();
-    if (shell && (await shell.busy().catch(() => false)) && !(await ask(`A program is running in the terminal. Start ${distro.name} anyway? The program is stopped.`, `Start ${distro.name}`))) return showPicker();
-    const was = running, keys = $("distros").contains(document.activeElement);
+    // a Linux that does not say whether a program runs is asked about as if one did
+    if (shell && (await late(shell.busy().catch(() => false), true)) && !(await ask(`A program is running in the terminal. Start ${distro.name} anyway? The program is stopped.`, `Start ${distro.name}`))) return showPicker();
+    if ((await beforeSwitch()) === false) return showPicker();
+    const keys = $("distros").contains(document.activeElement);
     chosen = starting = id;
-    remember(CHOSEN, id);
+    choose(id);
     document.documentElement.dataset.distro = id;      // the colours change before the download
     showPicker();
     // the store has every typed text now, not after the 250 ms; the terminal's own changes come in with one more look
     clearTimeout(flushTimer);
     await Promise.all([...dirty].filter((p) => typeof files.get(p) === "string").map((p) => keep(p, files.get(p))));
-    if (shell && linked) await serial(look);
+    // the look and the chain get LIMIT ms each: a Linux that does not answer is stopped without them (typed text is
+    // in the editor and the store already)
+    let stuck = shell && linked && (await late(serial(look))) === LATE;
     say(startLine(distro));
     // nothing of the page reaches the old Linux from here on; what the chain still does there ends before it stops
     linked = false; shell = pty = null;
-    await serial(() => {});
+    if (!stuck) stuck = (await late(serial(() => {}))) === LATE;
+    if (stuck) { chain = Promise.resolve(); looking = false; }      // a step that waits on the old Linux never ends: the new one gets a chain of its own
     life = null; vm?.stop(); vm = null; running = "";
     term?.reset();
-    await start(id, was);
+    await start(id, true);
     if (keys) ($("distro").offsetParent ? $("distro") : $("distros").querySelector('[aria-pressed="true"]'))?.focus();      // disabled, it had lost the keyboard
-  } finally { picking = false; }
+  } finally {
+    picking = false;
+    if (starting) { starting = ""; showPicker(); }      // ended before start() did, which clears it itself
+  }
 }
 
 async function boot() {
   const { id, gone } = pick(remembered(CHOSEN)), distro = DISTROS.find((d) => d.id === id);
-  if (gone) notice(`The distro you used last${gone === "it" ? "" : ` (${gone})`} is not offered here any more. This is ${distro.name}; your files are kept.`);
+  if (gone) notice(`The distro you used last${gone === "it" ? "" : ` (${gone})`} is not offered here any more. This is ${distro.name}; your files are kept.`, false, true);
   chosen = starting = id;
   document.documentElement.dataset.distro = id;
   showPicker();
   if (!note) setState(startLine(distro), "wait");
   await keepDownloads();
-  await start(id, "");
+  if (!note) setState(startLine(distro), "wait");      // the service worker may have taken over: now it is known whether the download is kept
+  await start(id, false);
 }
-/** Starts the distro and gives it the project, then the terminal. was: the id that ran before a switch ("" at the page's start). */
-async function start(id, was) {
+/** Starts the distro and gives it the project, then the terminal. switching: false at the page's start. A start that
+ *  fails goes back to the last distro that ran: what the page shows, and what a reload starts. */
+async function start(id, switching) {
   const distro = DISTROS.find((d) => d.id === id), me = life = {};
   chip("Starting…", "boot");
   try {
     const { startLinux } = await import("./vm.js");
-    vm = await startLinux(id, (stage) => chip(stage, "boot"), (why) => { if (life !== me) return; shell = pty = null; chip("Linux ended", "off"); notice(`The Linux in this tab ended (${why}). Your tabs are kept; reload the page to start a new one.`, true); });
+    vm = await startLinux(id, (stage) => chip(stage, "boot"), (why) => {
+      if (life !== me) return;
+      shell = pty = null; running = "";      // its button starts it again
+      chip("Linux ended", "off");
+      notice(`The Linux in this tab ended (${shown(why)}). Your tabs are kept; reload the page to start a new one.`, true, true);
+    });
     // what the Linux says about itself: the chip, the page's colours (theme.css), and whether dnf will have room
     const said = await vm.exec("bash", ["-c", ABOUT]);
+    if (switching) forgetLinux();      // this one answers: what was said about the one before is past
     const [bash = "", mem = "", ...os] = said.stdout.split("\n");
     const engine = said.exitCode === 0 && /^\d/.test(bash) ? chipText(os.join("\n"), bash.trim()) : "";
     const kind = idOf(os.join("\n"));
     if (kind) document.documentElement.dataset.distro = kind;
     const low = memoryNote(id, +(/^MemTotal: *(\d+)/.exec(mem)?.[1]));
-    if (low) notice(low);
+    if (low) notice(low, false, true);
     shell = new Shell(vm);
     await loaded;
     // the Linux gets the project, then the terminal opens in it, then the first look
@@ -766,31 +821,34 @@ async function start(id, was) {
       if (!note) setState("Putting your files back…", "wait");      // a big project takes seconds
       try {
         await restore([...sent].map(([path, t]) => ({ path, text: t })));
-        for (const p of dirty) if (files.get(p) === sent.get(p)) dirty.delete(p);      // typed before the Linux was up: it has it now
+        // typed before the Linux was up: it has it now. The store too, before the mark goes: the flush still to come
+        // stores only what is marked, so text typed in its last 250 ms would be in the editor and the Linux only
+        for (const p of dirty) if (files.get(p) === sent.get(p)) { if (typeof sent.get(p) === "string") keep(p, sent.get(p)); dirty.delete(p); }
       } finally { linked = true; }
       if (dirty.size) later();      // typed while the files went in: written with the next flush
     });
     startup[0] = performance.now();
     if (term) await openShell(); else await startTerminal();
     startup[1] = performance.now();
-    running = id;
+    running = lastGood = id;
     // kept only where the service worker keeps the download too (not in a private window): the next start says so
     const started = startedIds();
     if (!started.includes(id) && navigator.serviceWorker?.controller) remember(STARTED, JSON.stringify([...started, id]));
     chip(engine || "Linux", "ok");
-    if (was) say(`${distro.name} runs now. ${LEFT}`); else settle();
+    if (switching) say(`${distro.name} runs now. ${LEFT}`); else settle();
     serial(look).then(check);
   } catch (e) {
     chip("Not running", "off");
-    if (was) {      // the Linux before is gone already: a reload brings it back, with the files
+    const why = shown(e && e.message || e);
+    if (lastGood) {      // the Linux before is gone already: a reload brings the last one that ran back, with the files
       life = null; vm?.stop(); vm = null; linked = false; shell = pty = null;
-      chosen = was; remember(CHOSEN, was); document.documentElement.dataset.distro = was;
+      chosen = lastGood; choose(lastGood); document.documentElement.dataset.distro = lastGood;
       say("The editor works; the Linux does not run", "err");
-      notice(`${distro.name} could not be started (${e && e.message || e}). Reload to go back to ${DISTROS.find((d) => d.id === was).name}; your files are kept.`, true);
+      notice(`${distro.name} could not be started (${why}). Reload to go back to ${DISTROS.find((d) => d.id === lastGood).name}; your files are kept.`, true, true);
       return;
     }
     setState("The editor works; the Linux does not run", "err");
-    notice(e && e.unsupported ? `This browser cannot run the Linux: ${e.message}.` : `The Linux did not start: ${e && e.message || e}.`, !(e && e.unsupported));
+    notice(e && e.unsupported ? `This browser cannot run the Linux: ${why}.` : `The Linux did not start: ${why}.`, !(e && e.unsupported), true);
   } finally { starting = ""; showPicker(); }
 }
 

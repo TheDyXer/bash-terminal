@@ -169,7 +169,10 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
       const head = Buffer.alloc(128);
       readSync(fd, head, 0, 128, 0);
       assert.equal(record?.image, readHeader(head)?.id, `${d.id}: out/${d.id}.json is not the record of out/${d.id}.erofs`);
-      const sha256 = createHash("sha256").update(readFileSync(file)).digest("hex");
+      // through the file opened at the start, so the hash is of the bytes the test served even if the file was replaced meanwhile
+      const all = Buffer.alloc(size);
+      readSync(fd, all, 0, size, 0);
+      const sha256 = createHash("sha256").update(all).digest("hex");
       writeFileSync(json, JSON.stringify({ ...record, ready, sha256 }, null, 2) + "\n");
       // the README's table comes from these lines
       console.log(`${d.id}: image ${mib(size)} MiB, boot fetch ${mib(boot)} MiB, ${promptMs} ms to the prompt, ${afterKiB} KiB after the prompt in ${afterRequests} requests, ${readyMs} ms to ready, install ${installMs} ms`);

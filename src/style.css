@@ -358,6 +358,8 @@ html.phone #files .row { min-height: 40px; }      /* a finger's row, in both loo
   .ed:has(#src:focus-visible) { outline: 2px solid Highlight; outline-offset: -2px; }
   #files .dir::before, #files .dir[data-path$=".sh"]::before, .chip::before, .distros i { forced-color-adjust: none; background: CanvasText; }      /* a folder named x.sh too */
   .chip[data-kind="off"]::before { background: none; box-shadow: inset 0 0 0 1.5px CanvasText; }
+  .distros button[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }      /* the chosen distro: not by its weight alone */
+  .distros [aria-pressed="true"] i { background: HighlightText; }
   [data-look="a"] #files .dir::before { background: none; }      /* A draws the tree's corner there, in borders */
   [data-look="a"] #files { --tree-line: CanvasText; }
   [data-look="a"] #files .row::after { forced-color-adjust: none; }      /* its lines are gradients */

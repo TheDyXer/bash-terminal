@@ -46,8 +46,9 @@ test("memoryNote: only Fedora, only under 320000 kB", () => {
   assert.equal(memoryNote("debian", 246784), "");
 });
 
-test("startText: the size the first time, then plain", () => {
+test("startText: the size the first time, then plain; 'kept' only where the browser keeps it", () => {
   const ubuntu = DISTROS.find((d) => d.id === "ubuntu");
-  assert.equal(startText(ubuntu, true, 9437184), "Starting Ubuntu: 10 MB the first time, kept for next time");
-  assert.equal(startText(ubuntu, false, 9437184), "Starting Ubuntu…");
+  assert.equal(startText(ubuntu, true, 9437184, true), "Starting Ubuntu: 10 MB the first time, kept for next time");
+  assert.equal(startText(ubuntu, true, 9437184, false), "Starting Ubuntu: 10 MB");
+  assert.equal(startText(ubuntu, false, 9437184, true), "Starting Ubuntu…");
 });

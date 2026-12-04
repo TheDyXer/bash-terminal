@@ -33,9 +33,9 @@ export function memoryNote(id, memTotalKiB) {
   return id === "fedora" && memTotalKiB < 320000 ? "This browser gave the Linux too little memory for dnf: installing programs does not work here. Everything else does." : "";
 }
 
-/** the status line while a distro starts */
-export function startText(distro, firstTime, startBytes) {
-  return firstTime ? `Starting ${distro.name}: ${Math.ceil(startBytes / 1e6)} MB the first time, kept for next time` : `Starting ${distro.name}…`;
+/** the status line while a distro starts; kept: the browser keeps the download (a service worker is in control) */
+export function startText(distro, firstTime, startBytes, kept) {
+  return firstTime ? `Starting ${distro.name}: ${Math.ceil(startBytes / 1e6)} MB${kept ? " the first time, kept for next time" : ""}` : `Starting ${distro.name}…`;
 }
 
 /** the text of /etc/os-release -> a DISTROS id, or null. ID=archarm is "arch". */
