@@ -33,7 +33,7 @@ test("prefetchFor: whole up to 16 MiB, else the reads' end and 256 KiB, in whole
 test("fetchPinned: kept only when it matches its pin, never under its name half-written or wrong", async () => {
   const body = Buffer.from("a distro's root file system\n");
   const pin = createHash("sha256").update(body).digest("hex");
-  const server = http.createServer((req, res) => res.end(req.url === "/good" ? body : Buffer.from("something else\n")));
+  const server = http.createServer((req, res) => req.url === "/slow" ? res.write("a start, never an end") : res.end(req.url === "/good" ? body : Buffer.from("something else\n")));
   await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
   const url = `http://127.0.0.1:${server.address().port}/`;
   const dir = mkdtempSync(join(tmpdir(), "fetch-pinned-")), file = join(dir, "root.tar.gz");
@@ -47,7 +47,11 @@ test("fetchPinned: kept only when it matches its pin, never under its name half-
     writeFileSync(file, "changed on disk\n");
     await assert.rejects(fetchPinned(url + "good", pin, file), /differs from its pin/);
     assert.deepEqual(readdirSync(dir), []);
+    await assert.rejects(fetchPinned(url + "good", pin, file, { maxBytes: 10 }), /more than 10 bytes/);
+    await assert.rejects(fetchPinned(url + "slow", pin, file, { timeoutMs: 300 }), /not done in 0.3 s/);
+    assert.deepEqual(readdirSync(dir), []);
   } finally {
+    server.closeAllConnections();
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }

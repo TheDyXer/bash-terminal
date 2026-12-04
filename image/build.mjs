@@ -9,9 +9,9 @@
 //   4. one boot of the image from a disk that notes every read; how far it reads becomes the header's prefetch
 //   5. only then is it named out/ID.erofs: a build that fails or is stopped leaves no image and no out/ID.json
 // Needs the internet (the distros' packages) and, on Windows, WSL with Ubuntu.
-import { createKernel, fetchDistro, directBackend, nodeFs, F_RO } from "unkernel";
+import { createKernel, fetchDistro, directBackend, policyBackend, nodeFs, F_RO } from "unkernel";
 import { execFileSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { fetchPinned, sha256 } from "./download.mjs";
 import { distroHeader, prefetchFor, readHeader } from "./header.mjs";
@@ -35,15 +35,28 @@ const TRACE = `env -i HOME=/home/user USER=user LOGNAME=user SHELL=/bin/bash TER
     ls -l / >/dev/null; cat /etc/os-release >/dev/null; id >/dev/null; setsid true; sleep 0
     mkdir -p /tmp/x && cd /tmp/x && printf "a,1\\nb,2\\n" > p.txt && sh -c "cat p.txt; readlink /proc/self/cwd" >/dev/null
     bash -n /etc/profile; date +%A; uname -m; seq 1 3; sort -t, -k2 -n p.txt | uniq -c | wc -l; cut -d, -f1 p.txt | grep a; tree -L 1 /tmp/x; cd / && rm -rf /tmp/x'`;
-const TRACED = "bash tree sort uniq cut";      // programs the trace must have run, or it did not trace the examples
+const TRACED = "bash tree sort uniq cut";      // programs the trace must have run (an execve that worked), or it did not trace the examples
 const ALWAYS = "usr/local/sbin/kw-init etc/hostname etc/passwd etc/group etc/resolv.conf usr/lib/os-release usr/lib/kw-distro usr/lib/kw-image";
+
+// The build guest's network: the internet, never this PC, its LAN or another local address (a package's install
+// script runs as root in there). The guest's own DNS lookups go through the backend, not through this.
+const local = (ip) => {
+  const m = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(ip), a = +m?.[1], b = +m?.[2];
+  return !m || a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32)
+    || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128) || (a === 198 && (b === 18 || b === 19));
+};
+const publicOnly = (id) => policyBackend(directBackend(), ({ transport, host, port }) => {
+  if (!local(host)) return true;
+  log(`${id}: the build guest's ${transport} connection to ${host}:${port} refused: a local address`);
+  return false;
+}, { sniff: {} });
 
 async function stage(id, d, image, dir) {
   const distro = await fetchDistro(d.builder);
   const got = await sha256(distro);
   if (got !== BUILDERS[d.builder].sha256) throw new Error(`${distro}: SHA-256 is ${got}, image/recipes.mjs pins ${BUILDERS[d.builder].sha256} for the builder "${d.builder}" (${BUILDERS[d.builder].image})`);
   const vm = await createKernel({
-    distro, net: directBackend(), memoryMiB: 3072,      // the new tree sits in the guest's RAM
+    distro, net: publicOnly(id), memoryMiB: 3072,      // the new tree sits in the guest's RAM
     mounts: {
       // root in the chroot can write wherever /out leads: only this build's empty folder, never out/tools (mkfs runs in WSL), out/dl or an image
       "/out": { fs: nodeFs(dir), requestTimeout: 0 },
@@ -51,10 +64,10 @@ async function stage(id, d, image, dir) {
       "/rootfs": { fs: nodeFs(root + "image/rootfs"), readOnly: true },
     },
   });
-  const sh = async (cmd) => {
+  const sh = async (cmd, { quiet } = {}) => {
     log("$ " + cmd.trim().split("\n")[0]);
     const r = await vm.exec("bash", ["-eo", "pipefail", "-c", `R=${R}\n${cmd}`], { user: "root", cwd: "/" });
-    const said = (r.stdout + r.stderr).trimEnd();
+    const said = (quiet ? r.stderr : r.stdout + r.stderr).trimEnd();
     if (said) console.log(said.split("\n").slice(-15).join("\n"));
     if (r.exitCode !== 0) throw new Error(`${id}: failed (${r.exitCode}): ${cmd.trim().split("\n")[0]}`);
     return r.stdout;
@@ -84,14 +97,16 @@ async function stage(id, d, image, dir) {
     await sh(`echo ${image} > $R/usr/lib/kw-image
       chroot --userspec=1000:1000 $R sudo -n true; echo "sudo -n works for uid 1000"
       chroot $R bash --version | sed -n 1p; chroot $R tree --version
-      for c in setsid curl; do chroot $R sh -c "command -v $c"; done
-      ${d.packages} > /out/packages.txt; echo "$(wc -l < /out/packages.txt) packages"`);
+      for c in setsid curl; do chroot $R sh -c "command -v $c"; done`);
+    const packages = packageList(id, await sh(d.packages, { quiet: true }));      // its stdout: no file the host would read
     // the boot set: the files the trace opened or ran, resolved inside the chroot, regular files only
-    await sh(`if ! strace -f -qq -o /tmp/boot.trace -e trace=openat,execve chroot --userspec=1000:1000 $R ${TRACE} >/tmp/trace.said 2>&1 </dev/null; then
+    // (-ff: a file per process, so no call is split into "unfinished" and "resumed" lines by another process's)
+    await sh(`if ! strace -ff -qq -o /tmp/boot.trace -e trace=openat,execve chroot --userspec=1000:1000 $R ${TRACE} >/tmp/trace.said 2>&1 </dev/null; then
         echo "the boot trace failed:"; tail -20 /tmp/trace.said; exit 1
       fi
-      grep -E '(openat|execve)\\(' /tmp/boot.trace | grep -v '= -1 ' | sed -n 's/^[0-9]* *[a-z]*(\\(AT_FDCWD, \\)\\{0,1\\}"\\([^"]*\\)".*/\\2/p' | awk '!s[$0]++' > /tmp/boot.paths
-      for p in ${TRACED}; do grep -Eq "/$p$" /tmp/boot.paths || { echo "the trace never ran $p"; exit 1; }; done
+      cat /tmp/boot.trace.* > /tmp/boot.all
+      grep -E '(openat|execve)\\(' /tmp/boot.all | grep -v '= -1 ' | sed -n 's/^[0-9]* *[a-z]*(\\(AT_FDCWD, \\)\\{0,1\\}"\\([^"]*\\)".*/\\2/p' | awk '!s[$0]++' > /tmp/boot.paths
+      for p in ${TRACED}; do [ -n "$(grep -E '^execve\\("[^"]*/'"$p"'",' /tmp/boot.all | grep -v '= -1 ' || true)" ] || { echo "the trace never ran $p (no execve of it that worked)"; exit 1; }; done
       for p in ${ALWAYS}; do echo /$p; done >> /tmp/boot.paths
       chroot $R sh -c 'while read -r p; do r=$(readlink -f "$p" 2>/dev/null) || continue; case "$r" in /tmp/*|/proc/*|/sys/*|/dev/*|/run/*) continue;; esac; [ -f "$r" ] && [ ! -L "$r" ] && echo ".$r"; done; true' < /tmp/boot.paths | awk '!s[$0]++' > /tmp/boot
       n=$(wc -l < /tmp/boot); echo "boot set: $n files"
@@ -109,11 +124,34 @@ async function stage(id, d, image, dir) {
       tar -C $R --no-recursion --numeric-owner --xattrs --xattrs-include='*' -cf /out/${id}.tar -T /tmp/order
       n=0; while read -r p; do [ -s "$p" ] && n=$((n + 1)); done < /tmp/boot; echo $n`)).trim().split("\n").pop();
     if (!(first > 0)) throw new Error(`${id}: no boot set`);
-    return first;
+    return { first, packages };
   } finally {
+    // the guest must be gone before the host looks at what it wrote: a running one could still change it
+    const gone = (ms) => Promise.race([vm.exited.then(() => true), sleep(ms).then(() => false)]);
     vm.write("poweroff\n");
-    await Promise.race([vm.exited, sleep(15000)]);
+    if (!(await gone(15000))) { log(`${id}: the build guest did not power off in 15 s; stopping it`); vm.stop({ reason: "the build guest did not power off" }).catch(() => {}); }
+    if (!(await gone(15000))) throw new Error(`${id}: the build guest is still running; nothing it wrote is used`);
   }
+}
+
+// What the guest printed as the image's package list (it goes into a committed file): one "name version" (dpkg,
+// pacman) or "name-version" (apk, rpm) per line, the version starting with a digit; nothing else.
+const PACKAGE = /^[A-Za-z0-9][A-Za-z0-9+._@:-]*[\t ]\d[A-Za-z0-9+._~:^-]*$|^[A-Za-z0-9][A-Za-z0-9+._@-]*-\d[A-Za-z0-9+._~^-]*$/;
+function packageList(id, text) {
+  const lines = text.trimEnd().split("\n");
+  const bad = !text.trim() ? "it is empty" : text.length > MiB ? `${text.length} bytes` : lines.length > 20000 ? `${lines.length} lines`
+    : lines.find((l) => l.length > 256 || !PACKAGE.test(l));
+  if (bad !== undefined) throw new Error(`${id}: the package list is not a list of packages: ${JSON.stringify(bad.slice(0, 200))}`);
+  return lines.join("\n") + "\n";
+}
+
+// The guest wrote the stage folder as root. The host takes only ID.tar from it, and only as a plain file of its own:
+// a link planted there would make the host read (and pack) a file of this PC's instead.
+function stagedTar(id, dir) {
+  const name = `${id}.tar`, found = readdirSync(dir), s = lstatSync(dir + name, { throwIfNoEntry: false });
+  const what = !s ? "missing" : s.isSymbolicLink() ? "a link" : !s.isFile() ? "not a file" : s.nlink !== 1 ? `a file with ${s.nlink} names (a hard link)` : "";
+  if (what || found.length !== 1) throw new Error(`${id}: the stage folder must hold ${name} alone, as a plain file; it holds ${JSON.stringify(found)}${what ? `, and ${name} is ${what}` : ""}`);
+  return dir + name;
 }
 
 // ---- 3. pack, on Linux ----
@@ -191,11 +229,10 @@ for (const id of ids) {
   mkdirSync(dir, { recursive: true });
   log(`${id}: ${image}, built in unkernel's ${d.builder} (${BUILDERS[d.builder].image})`);
   if (d.source) await fetchPinned(d.source.url, d.source.sha256, dl + d.source.file);
-  const first = await stage(id, d, image, dir);
-  const packages = readFileSync(dir + "packages.txt", "utf8");
-  if (!packages.trim()) throw new Error(`${id}: the package list is empty`);
-  log(`${id}: ${id}.tar ${mib(statSync(dir + id + ".tar").size)} MiB, ${first} boot files with data first; packing`);
-  pack(id, first, dir + id + ".tar", part);
+  const { first, packages } = await stage(id, d, image, dir);
+  const tar = stagedTar(id, dir);
+  log(`${id}: ${id}.tar ${mib(statSync(tar).size)} MiB, ${first} boot files with data first, ${packages.split("\n").length - 1} packages; packing`);
+  pack(id, first, tar, part);
   const m = await measure(id, image, part);
   rmSync(dir, { recursive: true });
   renameSync(part, img);

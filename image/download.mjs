@@ -7,13 +7,23 @@ import { pipeline } from "node:stream/promises";
 
 export const sha256 = async (file) => { const h = createHash("sha256"); for await (const c of createReadStream(file)) h.update(c); return h.digest("hex"); };
 
-export async function fetchPinned(url, pin, file) {
+/** Generous limits: the largest pin (Arch Linux ARM, about 830 MB) takes 3 minutes on a 40 Mbit/s line. */
+export async function fetchPinned(url, pin, file, { maxBytes = 2 * 1024 ** 3, timeoutMs = 3_600_000 } = {}) {
   let at = file;
   if (!existsSync(file)) {
     at = file + ".part";
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(`GET ${url}: ${r.status} ${r.statusText}`);
-    await pipeline(Readable.fromWeb(r.body), createWriteStream(at));
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });      // the whole download, body included
+      if (!r.ok) throw new Error(`GET ${url}: ${r.status} ${r.statusText}`);
+      let n = 0;
+      const capped = async function* (body) {
+        for await (const c of body) { if ((n += c.length) > maxBytes) throw new Error(`GET ${url}: more than ${maxBytes} bytes, stopped`); yield c; }
+      };
+      await pipeline(Readable.fromWeb(r.body), capped, createWriteStream(at));
+    } catch (e) {
+      rmSync(at, { force: true });
+      throw e.name === "TimeoutError" ? new Error(`GET ${url}: not done in ${timeoutMs / 1000} s, stopped`) : e;
+    }
   }
   const got = await sha256(at);
   if (got !== pin) {
