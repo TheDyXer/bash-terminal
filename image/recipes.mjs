@@ -25,6 +25,33 @@ export const RECIPES = {
     packages: "chroot $R dpkg-query -W",
     kw: false,
   },
+  // Ubuntu's own base tarball (it has no account of uid 1000: useradd fails if a new one takes it), plus sudo, tree,
+  // curl, ps and less, and unkernel's files (kw: true). image/rootfs/ubuntu
+  // goes in first, so that apt-get update already keeps its lists small (90kw). The image carries no lists: a visitor
+  // runs `apt update` first (Ubuntu's install line in src/distros.js).
+  ubuntu: {
+    builder: "debian",
+    source: {
+      url: "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/ubuntu-base-26.04.1-base-arm64.tar.gz",
+      sha256: "5a1906794ced63a71a8119c3f211ef5f0bbe0a243001b4bbd41fdf80c5b219fd",
+      file: "ubuntu-base-26.04.1-base-arm64.tar.gz",
+    },
+    unpack: "tar -xpf /dl/ubuntu-base-26.04.1-base-arm64.tar.gz -C $R",
+    install: `tar -C /rootfs/ubuntu -cf - --owner=0 --group=0 . | tar -C $R -xf - --keep-directory-symlink --no-overwrite-dir
+      chroot $R apt-get update -q 2>&1 | tail -2
+      DEBIAN_FRONTEND=noninteractive chroot $R apt-get install -y -q --no-install-recommends sudo tree curl ca-certificates procps less 2>&1 | tail -3
+      chroot $R apt-get clean; rm -rf $R/var/lib/apt/lists/*
+      # the user's ~/.bashrc would set Ubuntu's prompt over kw-prompt.sh's: its two PS1 lines become no-ops, and a
+      # change upstream fails the build
+      b=$R/etc/skel/.bashrc; ps1="^    PS1='\\\${debian_chroot"
+      [ "$(grep -c "$ps1" $b || true)" = 2 ] || { echo "$b: expected two lines $ps1"; exit 1; }
+      sed -i "s|$ps1.*|    :  # the prompt is /etc/profile.d/kw-prompt.sh's|" $b
+      [ "$(grep -c "^    :  # the prompt is" $b)" = 2 ]
+      chroot $R useradd -m -u 1000 -U -G sudo,users -s /bin/bash user
+      echo '${SHRC}' >> $R/etc/bash.bashrc`,
+    packages: "chroot $R dpkg-query -W",
+    kw: true,
+  },
   // unkernel's Alpine (its kw init, the user, and sudo as Alpine's doas-sudo-shim with doas for the user), plus bash,
   // tree and curl; the user's shell becomes bash, and bash loads unkernel's shrc as ash does
   alpine: {

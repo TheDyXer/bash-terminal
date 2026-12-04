@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+// apt for the Ubuntu image: unkernel's Debian 90kw (its last three lines),
+// plus four lines without which `apt update` stops with "No space left on
+// device": the root's changes live in RAM (half of the guest's), so the lists
+// stay compressed, without translations, and apt builds its binary caches in
+// memory on every run instead of on disk.
+Acquire::GzipIndexes "true";
+Acquire::Languages "none";
+Dir::Cache::pkgcache "";
+Dir::Cache::srcpkgcache "";
+
+// unkernel
+APT::Install-Recommends "false";
+Acquire::PDiffs "false";
+Dpkg::Use-Pty "false";

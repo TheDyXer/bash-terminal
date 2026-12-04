@@ -43,13 +43,33 @@ node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 ## The image
 
 `image/build.mjs` makes `out/ID.erofs` from unkernel's own image (Debian 13 plus `tree`; Alpine 3.24 plus bash, tree
-and curl): the distro's package manager installs into the tree inside an unkernel guest, so nothing it downloads runs
+and curl) or from the distro's own base (Ubuntu 26.04 LTS's `ubuntu-base`, plus sudo, tree, curl and unkernel's
+files): the distro's package manager installs into the tree inside an unkernel guest, so nothing it downloads runs
 on the build machine. Every download is pinned by its SHA-256 in `image/recipes.mjs`, but the packages are not: they
 come from the distro's archive on the build day, checked by its signing keys (which come with the pinned base), so a
 rebuild is not byte-for-byte the same image. `image/packages/ID.txt` lists the packages and versions of the image
 built last, which is the one published. `image/rootfs/` (unkernel's files, laid into the images) is GPL-2.0-or-later,
 text in `image/rootfs/LICENSE`; `image/mkfs/` (unkernel's patch to mkfs.erofs and the script that builds it) is
 GPL-2.0-or-later, text in `image/mkfs/LICENSE`. Everything else in the repository is MIT (`LICENSE`).
+
+### Before a pin changes: the signature
+
+A new pin in `image/recipes.mjs` is taken only from a checksum file whose signature was checked by hand (on Linux, or
+WSL Ubuntu), with the key named here by its full fingerprint.
+
+**Ubuntu** (`ubuntu-base`): the release's `SHA256SUMS`, signed by "Ubuntu CD Image Automatic Signing Key (2012)
+<cdimage@ubuntu.com>", fingerprint `843938DF228D22F7B3742BC0D94AA3F0EFE21092`, from Ubuntu's own
+`ubuntu-archive-keyring.gpg` (package `ubuntu-keyring`):
+
+```
+U=https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release
+curl -fsSLO $U/SHA256SUMS && curl -fsSLO $U/SHA256SUMS.gpg
+gpgv --keyring /usr/share/keyrings/ubuntu-archive-keyring.gpg SHA256SUMS.gpg SHA256SUMS
+grep ubuntu-base-26.04.1-base-arm64.tar.gz SHA256SUMS
+```
+
+`gpgv` must say `using RSA key 843938DF228D22F7B3742BC0D94AA3F0EFE21092` and `Good signature`; the hash `grep` prints
+is the pin.
 
 ## How Run works
 
