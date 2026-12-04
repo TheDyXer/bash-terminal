@@ -1,22 +1,22 @@
-/* The colours of every page, light and dark. theme.js sets data-theme on <html>. */
+/* The colours and type of the page, look B: it wears the colours of the Linux that runs. data-distro on <html>
+   (look.js starts with Debian, app.js sets the running Linux's) picks the distro's four; the rest is derived.
+   One meaning each: red = a breakpoint or an error line, yellow = the line that runs next (Stage 3). Nothing else. */
 :root {
   color-scheme: light;
-  --paper: #EEF1F4; --sheet: #FFFFFF; --ink: #18222E; --muted: #5B6B7C; --rule: #D3DAE2; --rule-soft: #E6EAEF;
-  --edge: #BAC4CF; --key-top: #FFFFFF; --key-foot: #F5F7F9; --gut: #F6F8FA; --band: #E3E8ED; --band-ink: #344252; --veil: rgba(24, 34, 46, .38);
-  /* one meaning each: red = breakpoint / changed / error, yellow = the line that runs next, green = go, blue = you are here */
-  --red: #D7263D; --yellow: #F5B700; --green: #158A56; --blue: #2458D6; --amber: #8A5A00;
-  --wash-pc: #FFF3B8; --wash-crash: #FDDDE1; --wash-frame: #E1EAFF; --wash-go: #DDF3E8; --wash-on: #FFFBE8; --select: rgba(36, 88, 214, .22);
-  --on-pc: #5C4500; --on-crash: #8E1526; --on-frame: #173B91; --on-go: #0B5A37; --notice-ink: #4A3900; --notice-rule: #E5D48A; --notice-edge: #D8C46A;
-  --c-note: #7F8D9B; --c-str: #0E7448; --c-num: #A12A8B; --value: #1F3F96; --hint: #757575;
-  --con-bg: #0F151C; --con-bar: #17202A; --con-ink: #DCE3EA; --con-rule: #232E3A;
+  --ink: #1C2030; --muted: #677085; --paper: #FFFFFF; --rule: #E2E5EB; --red: #D92D20; --yellow: #F5B700;
+  --on-red: #8E1526; --term-ink: #EDEAF0; --ok: #3FB950;
+  --c-str: #1F7A4D; --c-var: #9A5B00; --c-num: #A12A8B;      /* the code's colours; comments are --muted, words of bash --band */
+  --ui: "Instrument Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --disp: "Bricolage Grotesque", "Instrument Sans", system-ui, sans-serif;
+  --mono: "DM Mono", ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;      /* app.js gives it to the terminal */
 }
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --paper: #10171F; --sheet: #17202A; --ink: #DCE3EA; --muted: #93A4B5; --rule: #2C3948; --rule-soft: #222D39;
-  --edge: #46566A; --key-top: #263342; --key-foot: #1E2935; --gut: #131B24; --band: #222D39; --band-ink: #B9C6D3; --veil: rgba(4, 8, 12, .62);
-  --red: #FF6E7C; --yellow: #F5B700; --green: #35B77C; --blue: #83A9FF; --amber: #E9B44C;
-  --wash-pc: #43390F; --wash-crash: #4A202A; --wash-frame: #20345F; --wash-go: #143B2B; --wash-on: #2C2916; --select: rgba(131, 169, 255, .30);
-  --on-pc: #FFDF7E; --on-crash: #FFB3BB; --on-frame: #BCD0FF; --on-go: #8FE3BC; --notice-ink: #FFE9A8; --notice-rule: #5E5120; --notice-edge: #7A6A2C;
-  --c-note: #94A2B1; --c-str: #6FCF9F; --c-num: #E58AD3; --value: #A9C1FF; --hint: #8494A5;
-  --con-bg: #0B1016; --con-bar: #10171F; --con-rule: #1F2935;
+:root, [data-distro="debian"] { --band: #7B0A32; --accent: #D70A53; --on-accent: #FFFFFF; --term: #211A23; }
+/* Stage 2's distros, unused until then */
+[data-distro="ubuntu"] { --band: #300A24; --accent: #E95420; --on-accent: #2A0B00; --term: #300A24; }
+[data-distro="fedora"] { --band: #1D3C6E; --accent: #3C6EB4; --on-accent: #FFFFFF; --term: #101B2E; }
+[data-distro="arch"]   { --band: #0E2C40; --accent: #1793D1; --on-accent: #04121C; --term: #0B1118; }
+[data-distro="alpine"] { --band: #0D3F5C; --accent: #0D597F; --on-accent: #FFFFFF; --term: #0A2433; }
+:root {
+  --wash: color-mix(in oklab, var(--accent) 6%, #F5F6F8); --soft: color-mix(in oklab, var(--accent) 13%, #FFFFFF);
+  --term-accent: color-mix(in oklab, var(--accent) 55%, #FFFFFF); --wash-red: color-mix(in oklab, var(--red) 12%, #FFFFFF);
 }

@@ -65,11 +65,7 @@ const SCENARIOS = {
       await type(page, "sleep 300\r"); await sleep(500);
       await click(page, "stop");
       await shows(page, "^C");
-      await page.shot(shots + "desktop-light.png");
-      await click(page, "theme-btn");
-      const dark = await page.run(`[document.documentElement.dataset.theme, T.term.options.theme.background]`);
-      assert(dark[0] === "dark" && dark[1] === "#0B1016", "the dark theme did not reach the terminal: " + dark);
-      await page.shot(shots + "desktop-dark.png");
+      await page.shot(shots + "desktop.png");
       clean(page);
     } finally { await page.close(); s.close(); }
   },
@@ -532,6 +528,25 @@ const SCENARIOS = {
       for (const p of gone) assert(!(await has(p)), p + " is back in the tree after a reload");
       await type(page, "ls -d c a plain.txt\r"); await shows(page, "cannot access 'plain.txt': No such file");
       assert((await page.run("T.screen()")).includes("cannot access 'c': No such file"), "the deleted folder is back in the Linux");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // look B: the band wears Debian's colour, the fonts are the site's own, nothing comes from anywhere else
+  async lookb() {
+    const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
+    try {
+      assert((await page.run(`document.documentElement.dataset.look + " " + document.documentElement.dataset.distro`)) === "b debian", "not look b on debian");
+      assert((await page.run("T.look")) === "b", "T.look is not b");
+      assert((await page.run(`getComputedStyle(document.querySelector("header")).backgroundColor`)) === "rgb(123, 10, 50)", "the band is not Debian's");
+      await page.run("document.fonts.ready");
+      for (const f of ['800 26px "Bricolage Grotesque"', '500 14px "Instrument Sans"', '400 14px "DM Mono"']) assert(await page.run(`document.fonts.check(${JSON.stringify(f)})`), "font not loaded: " + f);
+      // check() also says yes for a family the page does not have at all: the faces themselves must be loaded
+      const loaded = await page.run(`[...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replace(/"/g, "") + " " + f.weight).join(", ")`);
+      for (const f of ["Bricolage Grotesque 800", "Instrument Sans 500", "DM Mono 400"]) assert(loaded.includes(f), `${f} is not loaded (loaded: ${loaded})`);
+      assert(await page.run(`performance.getEntriesByType("resource").every((r) => new URL(r.name).origin === location.origin)`), "something was fetched from another site");
+      assert(await page.run(`document.getElementById("theme-btn") === null`), "the light/dark button is still there");
+      assert((await page.run(`T.term.options.theme.background`)).toLowerCase() === "#211a23", "the terminal does not have Debian's background");
+      await page.shot(shots + "look-b.png");
       clean(page);
     } finally { await page.close(); s.close(); }
   },

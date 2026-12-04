@@ -3,7 +3,7 @@
 // is a new address; the small page files are always checked for a newer copy.
 // The two big ones end in .bin and the scripts in .js: extensions Cloudflare keeps at its edge by default, so they
 // reach visitors from Cloudflare and not through the server's own line (.wasm, .erofs and .mjs would need a rule of the zone).
-import { cpSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
@@ -23,15 +23,16 @@ mkdirSync(site + "img", { recursive: true });
 // The page's own scripts and styles go into b/<id>/, where <id> is a hash of their content: index.html (never
 // cached) names the folder, everything inside may be kept for good. So a visitor never runs an old script
 // against a new image.
-const PAGE = ["theme.css", "theme.js", "style.css", "app.js", "shell.js", "project.js", "store.js", "tree.js", "examples.js", "vm.js"];
+const PAGE = ["fonts.css", "theme.css", "look.js", "style.css", "app.js", "shell.js", "project.js", "store.js", "tree.js", "examples.js", "vm.js"];
 const xt = root + "node_modules/@xterm/";
 const noMap = (file) => readFileSync(file, "utf8").replace(/\n\/\/# sourceMappingURL=\S+\s*$/, "\n");      // the maps are not shipped
 const VENDOR = { "xterm.js": noMap(xt + "xterm/lib/xterm.mjs"), "xterm-fit.js": noMap(xt + "addon-fit/lib/addon-fit.mjs"), "xterm.css": readFileSync(xt + "xterm/css/xterm.css", "utf8"), "xterm-LICENSE.txt": readFileSync(xt + "xterm/LICENSE", "utf8") };
 const buildJs = `// written by build.mjs\nexport const IMAGE = ${JSON.stringify("/" + imgFile)};\nexport const UNKERNEL = ${JSON.stringify("/" + ukDir + "web.js")};\nexport const KERNEL = ${JSON.stringify("/" + kernelFile)};\nexport const XTERM = "./xterm.js";\nexport const XTERM_FIT = "./xterm-fit.js";\n`;
-const id = sha(...PAGE.map((f) => readFileSync(root + "src/" + f)), ...Object.values(VENDOR), buildJs).slice(0, 10);
+const FONTS = readdirSync(root + "src/fonts").sort().map((f) => "fonts/" + f);      // the woff2 files and their licences, named by fonts.css
+const id = sha(...[...PAGE, ...FONTS].map((f) => readFileSync(root + "src/" + f)), ...Object.values(VENDOR), buildJs).slice(0, 10);
 const b = `b/${id}/`;
 mkdirSync(site + b, { recursive: true });
-for (const f of PAGE) cpSync(root + "src/" + f, site + b + f);
+for (const f of [...PAGE, ...FONTS]) cpSync(root + "src/" + f, site + b + f);
 for (const [name, text] of Object.entries(VENDOR)) writeFileSync(site + b + name, text);
 writeFileSync(site + b + "build.js", buildJs);
 for (const f of ["icon.svg", "robots.txt", "sw.js"]) cpSync(root + "src/" + f, site + f);      // sw.js at the root: its reach is the folder it sits in
@@ -41,8 +42,8 @@ const page = (file, ...refs) => refs.reduce((html, ref) => {
   if (!html.includes(ref)) throw new Error(`${file} no longer has ${ref}`);
   return html.replace(ref, ref.replace('"', `"/${b}`));
 }, readFileSync(root + "src/" + file, "utf8"));
-const THEME = ['href="theme.css"', 'src="theme.js"'];
-writeFileSync(site + "index.html", page("index.html", ...THEME, 'href="xterm.css"', 'href="style.css"', 'href="app.js"', 'src="app.js"'));
+const THEME = ['href="theme.css"', 'src="look.js"'];
+writeFileSync(site + "index.html", page("index.html", 'href="fonts.css"', ...THEME, 'href="xterm.css"', 'href="style.css"', 'href="app.js"', 'src="app.js"'));
 writeFileSync(site + "licenses.html", page("licenses.html", ...THEME).replaceAll("@UNKERNEL@", version).replaceAll("@UKDIR@", ukDir).replaceAll("@XTERM@", versionOf("@xterm/xterm")).replaceAll("@WISP@", versionOf("@mercuryworkshop/wisp-js")).replaceAll("@B@", b));
 
 // only what the browser entry loads: the SDK, its core chunk and the kernel; and the licence texts that go with them

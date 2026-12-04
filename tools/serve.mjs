@@ -8,11 +8,11 @@ import { fileURLToPath } from "node:url";
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".wasm": "application/wasm",
   ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".txt": "text/plain; charset=utf-8", ".md": "text/plain; charset=utf-8",
-  ".webmanifest": "application/manifest+json", ".sh": "text/plain; charset=utf-8" };
+  ".webmanifest": "application/manifest+json", ".sh": "text/plain; charset=utf-8", ".woff2": "font/woff2" };
 
-// the same policy as the site's nginx: keep the two alike, so the tests run under it. The two http: addresses are the
-// visitor's own computer, for a local LLM (Hints): nothing else outside this site can be reached
-const CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob: data: http://127.0.0.1:* http://localhost:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+// the same policy as the site's nginx, with 'self' where nginx names the relay's wss:// address: keep the two alike,
+// so the tests run under it. No font-src: fonts fall under default-src 'self', the site's own
+const CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /** onServe(path, bytes): called for every answer with a body, so a test can count what a page load costs. */
 export function serve(port, mounts, onServe = () => {}) {

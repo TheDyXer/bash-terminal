@@ -10,7 +10,7 @@ import { XTERM, XTERM_FIT } from "./build.js";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const STATE = "bash.v2", V1 = "bash.v1";
-const LINE = 21;                 // height of one editor line in px; the CSS has the same number as --lh
+const LINE = 23;                 // height of one editor line in px; the CSS has the same number as --lh
 const LOOK = 2000;               // ms between two looks at ~/project
 const HELLO = '#!/bin/bash\n\necho "Hello!"\n';
 const READY = "Ready. Press Run (F9), or type in the terminal";
@@ -47,7 +47,8 @@ const under = (p, root) => p === root || p.startsWith(root + "/");      // the p
 const moved = (p, from, to) => (under(p, from) ? to + p.slice(from.length) : p);
 
 function saveState() { if (!keeps) return; try { localStorage.setItem(STATE, JSON.stringify(st)); } catch { /* storage full or off: the tabs stay as they are */ } }
-function setState(text, kind) { if ($("state").textContent !== text) $("state").textContent = text; $("state").dataset.kind = kind || "idle"; }
+// the line is cut to the band's width: the whole text is its title too
+function setState(text, kind) { if ($("state").textContent !== text) $("state").textContent = $("state").title = text; $("state").dataset.kind = kind || "idle"; }
 function chip(text, kind) { $("engine").textContent = text; $("engine").dataset.kind = kind; }
 function notice(text, reload) { $("notice-text").textContent = text; $("notice-do").hidden = !reload; $("notice").hidden = false; }
 function fail(e) { setState(String(e && e.message || e), "err"); }
@@ -561,7 +562,18 @@ document.addEventListener("keydown", (e) => { if (e.key === "F9" && !e.repeat) {
 
 // ---------- the terminal: xterm.js on a login shell of the Linux ----------
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const termTheme = () => ({ background: css("--con-bg"), foreground: css("--con-ink"), cursor: css("--con-ink"), selectionBackground: "rgba(131, 169, 255, .35)" });
+// a colour of the tokens as #rrggbb, the form xterm reads (a token may be a color-mix() of others): resolved by the
+// style of a probe, then drawn into one pixel
+const pixel = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+function hex(name) {
+  const probe = document.createElement("i");
+  probe.style.color = `var(${name})`;
+  document.body.append(probe);
+  pixel.clearRect(0, 0, 1, 1); pixel.fillStyle = getComputedStyle(probe).color; pixel.fillRect(0, 0, 1, 1);
+  probe.remove();
+  return "#" + [...pixel.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+const termTheme = () => ({ background: hex("--term"), foreground: hex("--term-ink"), cursor: hex("--term-accent"), cursorAccent: hex("--term"), selectionBackground: "rgba(255, 255, 255, .25)" });
 async function openShell() {
   const mine = pty = await shell.open(term.cols, term.rows);
   // xterm says when it has drawn a piece; only then the next one is read, so a flood slows the program and not the page
@@ -571,7 +583,9 @@ async function openShell() {
 }
 async function startTerminal() {
   const [{ Terminal }, { FitAddon }] = await Promise.all([import(XTERM), import(XTERM_FIT)]);
-  term = new Terminal({ fontFamily: css("--mono"), fontSize: document.documentElement.classList.contains("phone") ? 12.5 : 13.5, lineHeight: 1.15, cursorBlink: true, scrollback: 5000, theme: termTheme() });
+  // xterm measures its cells once: the font must be there first (the site's own, so this is quick; it may fail offline)
+  await Promise.all(["400", "500"].map((w) => document.fonts.load(`${w} 13.5px ${css("--mono")}`))).catch(() => {});
+  term = new Terminal({ fontFamily: css("--mono"), fontWeight: "400", fontWeightBold: "500", fontSize: document.documentElement.classList.contains("phone") ? 12.5 : 13.5, lineHeight: 1.15, cursorBlink: true, scrollback: 5000, theme: termTheme() });
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open($("term"));
@@ -582,7 +596,7 @@ async function startTerminal() {
   term.onData((d) => { pty?.write(d); if (busy) settle(); });      // the visitor is dealing with the program: the message has done its job
   term.onResize(({ cols, rows }) => pty?.resize(cols, rows));
   new ResizeObserver(() => { if ($("term").clientHeight > 20) fit.fit(); }).observe($("term"));
-  new MutationObserver(() => { term.options.theme = termTheme(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  new MutationObserver(() => { term.options.theme = termTheme(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-look", "data-distro"] });
 }
 /** What the terminal shows, as text: for the tests. */
 const screen = () => { const b = term.buffer.active, out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return out.join("\n").trimEnd(); };
@@ -607,7 +621,9 @@ async function boot() {
   try {
     const { startLinux } = await import("./vm.js");
     const vm = await startLinux((stage) => chip(stage, "boot"), (why) => { shell = pty = null; chip("Linux ended", "off"); notice(`The Linux in this tab ended (${why}). Your tabs are kept; reload the page to start a new one.`, true); });
-    const said = await vm.exec("bash", ["-c", 'echo "Debian $(cat /etc/debian_version) · bash ${BASH_VERSION%%(*}"']);
+    const said = await vm.exec("bash", ["-c", '. /etc/os-release; echo "$ID"; echo "Debian $(cat /etc/debian_version) · bash ${BASH_VERSION%%(*}"']);
+    const [distro, engine] = said.stdout.split("\n").map((l) => l.trim());
+    if (/^[a-z]+$/.test(distro)) document.documentElement.dataset.distro = distro;      // the page wears its colours (theme.css)
     shell = new Shell(vm);
     await loaded;
     // the Linux gets the project, then the terminal opens in it, then the first look
@@ -619,7 +635,7 @@ async function boot() {
       } finally { linked = true; }
     });
     await startTerminal();
-    chip(said.stdout.trim() || "Linux", "ok");
+    chip(engine || "Linux", "ok");
     settle();
     serial(look).then(check);
   } catch (e) {
@@ -659,17 +675,21 @@ $("notice-x").addEventListener("click", () => { $("notice").hidden = true; });
 $("notice-do").addEventListener("click", () => location.reload());
 
 // ---------- start ----------
-{
+// the width of one character of the editor; again once the site's font is there
+function measure() {
   const probe = document.createElement("span");
   probe.textContent = "0".repeat(50);
   $("hl").append(probe);
   charW = probe.getBoundingClientRect().width / 50 || 8;
+  probe.remove();
 }
+measure();
+document.fonts.ready.then(measure);
 sayBottom();
 const loaded = loadProject().then(() => { if (st.bottom) setBottom(st.bottom); renderTabs(); loadEditor(); draw(); });
 // for tests/browser.mjs. hold(true): typed text is not written until hold(false), so a test can change a file on both sides
 window.T = {
-  screen, get term() { return term; }, get ready() { return !!pty; }, get looks() { return looks; },
+  screen, get term() { return term; }, get ready() { return !!pty; }, get looks() { return looks; }, get look() { return document.documentElement.dataset.look; },
   tree: () => [...$("files").querySelectorAll("[data-path]")].map((el) => ({ path: el.dataset.path, dir: el.classList.contains("dir"), grey: el.dataset.grey || "" })),
   hold(on) { holding = on; if (!on) flush(); },
 };
