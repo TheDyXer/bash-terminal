@@ -1002,7 +1002,274 @@ const SCENARIOS = {
       await click(page, "run"); await shows(page, "bash script.sh");
     } finally { await page.close(); s.close(); }
   },
+  // Debug, steps, look-back, a breakpoint in a copy of the shell, Stop, in look B
+  async debug() {
+    const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
+    try {
+      await setCode(page, "#!/bin/bash\ntotal=0\nfor n in 1 2 3; do\n  total=$((total + n))\ndone\nprintf 'a\\nb\\n' | while read -r line; do\n  last=$line\ndone\necho \"total=$total\"\n");
+      await click(page, "debug");
+      await shows(page, "debug script.sh");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 2`, 30000);
+      assert(await page.run(`document.getElementById("src").readOnly`), "the editor can be typed in during the session");
+      assert((await state(page)) === "Debugging script.sh. The editor is read-only until it ends", "the status line does not say the editor is read-only: " + await state(page));
+      for (let i = 0; i < 3; i++) { const at = (await dbgView(page)).count; await click(page, "dbg-next"); await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().count === ${at + 1}`, 15000); }
+      let d = await dbgView(page);      // 2 → 3 → 4 → 3
+      const total = (v) => v.rows.find((r) => r.name === "total");
+      assert(d.line === 3 && total(d)?.value === "1" && total(d).changed, "after three Next: " + JSON.stringify(d));
+      assert(d.rows.map((r) => r.name).join() === "n,total", "the rows are not the script's own: " + d.rows.map((r) => r.name));
+      assert(await page.run(`!document.getElementById("pc").hidden && document.querySelector("#lines .ln.pc") === document.querySelector("#lines .ln:nth-child(3)")`), "the line that runs next is not marked");
+      await click(page, "dbg-back");
+      d = await dbgView(page);
+      assert(d.state === "back" && d.line === 4 && total(d)?.value === "0", "Back did not show stop 3 as it was: " + JSON.stringify(d));
+      assert((await page.run(`document.getElementById("dbg-at").textContent`)).startsWith("Looking back: stop 3 of 4"), "the heading does not say where Back is");
+      await click(page, "dbg-fwd");
+      assert((await dbgView(page)).state === "stopped", "Forward did not return to now");
+      await page.run(`document.querySelector('#lines .ln:nth-child(7)').click()`);      // line 7: last=$line, inside the copy
+      assert(await page.run(`document.querySelector('#lines .ln:nth-child(7)').classList.contains("bp") && JSON.parse(localStorage.getItem("bash.v2")).bps["script.sh"].join() === "7"`), "the breakpoint is not drawn or not kept");
+      await click(page, "dbg-cont");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 7`, 15000);
+      d = await dbgView(page);
+      assert(d.sub === 1 && (await page.run(`document.getElementById("dbg-note").textContent`)).includes("copy of the shell"), "the copy is not marked");
+      assert(total(d)?.value === "6", "total is not 6 at line 7: " + JSON.stringify(d));
+      await page.run(painted);
+      await page.shot(shots + "debug-b.png");
+      // the panel's text, the line that runs next and the step keys at 4.5:1 in every distro's colours
+      for (const distro of ["debian", "ubuntu", "fedora", "arch", "alpine"]) {
+        await page.run(`document.documentElement.dataset.distro = ${JSON.stringify(distro)}`);
+        for (const sel of ["#dbg-at", "#dbg-cmd", "#dbg-note p", ".inspect h3:nth-of-type(2)", "#dbg-vars tr.new td", "#dbg-vars td:first-child", "#dbg-status .say", ".inspect .all", "#lines .ln.pc", "#dbg-cont", "#dbg-next"]) {
+          const r = await page.run(ratioOf(sel));
+          assert(r >= 4.5, `${distro}: ${sel} is ${r.toFixed(2)}:1`);
+        }
+      }
+      await page.run(`document.documentElement.dataset.distro = "debian"`);
+      await click(page, "debug");      // Stop debugging
+      await dbgWait(page, `T.dbg().state === "ended" && !document.getElementById("src").readOnly`, 15000);
+      assert((await page.run(`document.getElementById("dbg-at").textContent`)) === "Stopped", "after Stop the heading is not Stopped");
+      await page.shot(shots + "debug-b-ended.png");
+      await page.run(`document.querySelector('#lines .ln:nth-child(7)').click()`);      // a second click takes the breakpoint away
+      assert(await page.run(`!document.querySelector("#lines .ln.bp") && localStorage.getItem("bash.v2").includes('"bps":{}')`), "a click on a breakpoint did not remove it");
+      await type(page, 'trap -p; echo "BE=[$BASH_ENV]"; ls -A /tmp/.dbg | tr "\\n" " "; echo\r');
+      await shows(page, "BE=[]"); await shows(page, "chan.pid ev ");
+      // Run closes the ended session
+      await click(page, "run");
+      await dbgWait(page, `T.dbg().state === "off" && document.getElementById("dbg").hidden`, 5000);
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // typed by hand, with arguments; and a script outside ~/project
+  async debugtyped() {
+    const s = await site(), page = await ready(s.url);
+    try {
+      await page.wait(`T.dbg().installed`, 30000);      // the channel is there: a `debug` typed now is heard
+      await type(page, "debug script.sh Anna two\r");
+      await dbgWait(page, `T.dbg().state === "stopped"`, 30000);
+      assert((await page.run("JSON.stringify(T.dbg().args)")) === '["Anna","two"]', "the arguments are not shown");
+      await click(page, "dbg-cont");      // no breakpoint: runs free to the end
+      await shows(page, "What is your name?");
+      await type(page, "Ben\r");
+      await dbgWait(page, `T.dbg().state === "ended"`, 30000);
+      assert((await page.run(`document.getElementById("dbg-at").textContent`)) === "Ended with exit code 0", "the end is not said");
+      await type(page, "printf 'echo out-$((6 * 7))\\n' > /tmp/o.sh; debug /tmp/o.sh\r");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().path === null`, 30000);
+      assert((await state(page)) === "/tmp/o.sh is outside ~/project: the debugger shows its stops, not its text", "no word about a script outside ~/project: " + await state(page));
+      assert(await page.run(`document.getElementById("pc").hidden`), "a line is marked in a file that is not the script");
+      await click(page, "dbg-cont"); await shows(page, "out-42");
+      await dbgWait(page, `T.dbg().state === "ended"`, 30000);
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // the editor cannot be typed in during a session, also in a tab a stop opened; F5 sets a breakpoint; F7 and F8 work
+  // from the terminal too
+  async debugedit() {
+    const s = await site(), page = await ready(s.url);
+    const key = async (k, code, text) => { for (const type of ["rawKeyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code, ...(type === "rawKeyDown" && text ? { text } : {}) }); };
+    const src = () => page.run(`document.getElementById("src").value`);
+    const TEXT = "#!/bin/bash\necho one\n\nsource lib.sh\necho three\n";
+    try {
+      await type(page, "echo 'echo in-lib' > lib.sh\r");
+      await page.wait(`T.tree().some((e) => e.path === "lib.sh")`, 8000);
+      await setCode(page, TEXT);
+      // the caret on the empty line 3: the breakpoint goes on line 4, the next with a command
+      await page.run(`(() => { const ta = document.getElementById("src"); ta.focus(); ta.setSelectionRange(${TEXT.indexOf("\n\n") + 1}, ${TEXT.indexOf("\n\n") + 1}); })()`);
+      await key("F5", 116);
+      assert(await page.run(`document.querySelector('#lines .ln:nth-child(4)').classList.contains("bp") && document.querySelectorAll("#lines .ln.bp").length === 1`), "F5 did not set a breakpoint on line 4");
+      assert(await page.run(`document.querySelector('#lines .ln:nth-child(4)').textContent.includes("breakpoint")`), "a breakpoint is not said to a screen reader");
+      await click(page, "debug");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 2`, 30000);
+      // F7 with the keyboard in the terminal (Debug put it there)
+      assert(await page.run(`document.activeElement.closest("#term") !== null`), "after Debug the keyboard is not in the terminal");
+      await key("F7", 118);
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4`, 15000);
+      // typing in the editor changes nothing: letters, Tab, Enter
+      for (const [path, text] of [["script.sh", TEXT], ["lib.sh", "echo in-lib\n"]]) {
+        if (path === "lib.sh") { await click(page, "dbg-into"); await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().path === "lib.sh"`, 15000); }
+        assert((await page.run(`document.querySelector("#tabs .on .nm").textContent`)) === path, "the stop's tab is not open: " + path);
+        await page.run(`document.getElementById("src").focus()`);
+        await page.send("Input.insertText", { text: "zz" });
+        await key("Tab", 9); await key("Enter", 13, "\r");
+        assert((await src()) === text, `the text of ${path} changed during the session: ` + JSON.stringify(await src()));
+      }
+      await key("F8", 119);      // Continue, with a breakpoint: to the end (none is reached again)
+      await dbgWait(page, `T.dbg().state === "ended"`, 30000);
+      assert(!(await page.run(`document.getElementById("src").readOnly`)), "the editor stays read-only after the end");
+      await page.run(`document.getElementById("src").focus()`);
+      const was = await src();
+      await page.send("Input.insertText", { text: "#" });
+      assert((await src()) !== was, "after the end typing does nothing");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // nothing rewrites the script during a session: Examples, New, Open, the tree's new / rename / delete, a tab's × and
+  // a tab's rename are refused and say why; afterwards they work; breakpoints follow a rename and a delete
+  async debuglock() {
+    const s = await site(), page = await ready(s.url);
+    const key = (k) => page.run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true }))`);
+    const focus = (p) => page.run(`document.querySelector('#files [data-path="${p}"]').focus()`);
+    const LOCK = "Not while debugging";
+    try {
+      await type(page, "echo 'echo x' > other.sh\r");
+      await page.wait(`T.tree().some((e) => e.path === "other.sh")`, 8000);
+      await page.run(`document.querySelector('#lines .ln:nth-child(3)').click()`);      // empty: the breakpoint goes on line 4
+      assert((await page.run(`JSON.stringify(JSON.parse(localStorage.getItem("bash.v2")).bps)`)) === '{"script.sh":[4]}', "the breakpoint is not on line 4");
+      await click(page, "debug");
+      await dbgWait(page, `T.dbg().state === "stopped"`, 30000);
+      const was = () => page.run(`JSON.stringify([T.tree(), [...document.querySelectorAll("#tabs .nm")].map((n) => n.textContent), document.getElementById("src").value])`);
+      const before = await was();
+      assert(await page.run(`["new-btn", "open-btn", "examples", "add", "new-file", "new-dir"].every((id) => document.getElementById(id).getAttribute("aria-disabled") === "") && document.querySelector("#tabs .tx").hasAttribute("aria-disabled")`), "the controls do not say they are disabled");
+      const refused = async (what, how) => {
+        await page.run(`document.getElementById("state").textContent = ""`);
+        await how();
+        assert((await state(page)).startsWith(LOCK), `${what} was not refused: ` + await state(page));
+        assert(!(await page.run(`document.getElementById("ask").open || !!document.querySelector("#files input, #tabs input")`)), `${what} asked something or opened a name`);
+      };
+      await refused("Examples", () => page.run(`(() => { const s = document.getElementById("examples"); s.value = "loops"; s.dispatchEvent(new Event("change")); })()`));
+      for (const id of ["new-btn", "open-btn", "add", "new-file", "new-dir"]) await refused(id, () => click(page, id));
+      await refused("a tab's ×", () => page.run(`document.querySelector("#tabs .tx").click()`));
+      await refused("a tab's double-click", () => page.run(`document.querySelector("#tabs .tab").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`));
+      await refused("F2 on a tab", async () => { await page.run(`document.querySelector("#tabs .tab").focus()`); await key("F2"); });
+      for (const k of ["F2", "Delete"]) await refused(k + " in the tree", async () => { await focus("other.sh"); await key(k); });
+      await refused("the row's ×", () => page.run(`document.querySelector('#files [data-path="other.sh"] [data-act="remove"]').click()`));
+      assert((await was()) === before, "something changed during the session");
+      await click(page, "debug");
+      await dbgWait(page, `T.dbg().state === "ended"`, 15000);
+      assert(await page.run(`!document.getElementById("new-btn").hasAttribute("aria-disabled") && !document.querySelector("#tabs .tx").hasAttribute("aria-disabled")`), "the controls still say they are disabled");
+      // afterwards: a rename, and the breakpoint goes with it; a delete takes it away
+      await focus("script.sh"); await key("F2");
+      await page.wait(`document.querySelector("#files input")`, 5000);
+      await page.run(`(() => { const i = document.querySelector("#files input"); i.value = "s2.sh"; i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
+      await page.wait(`T.tree().some((e) => e.path === "s2.sh")`, 8000);
+      assert((await page.run(`JSON.stringify(JSON.parse(localStorage.getItem("bash.v2")).bps)`)) === '{"s2.sh":[4]}', "the breakpoint did not follow the rename");
+      await focus("s2.sh"); await key("Delete");
+      await page.wait(`document.getElementById("ask").open`, 5000); await click(page, "ask-yes");
+      await page.wait(`!T.tree().some((e) => e.path === "s2.sh")`, 8000);
+      assert((await page.run(`JSON.stringify(JSON.parse(localStorage.getItem("bash.v2")).bps)`)) === "{}", "the breakpoint of a deleted file stayed");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // a debug inside the debugged script neither opens a second panel nor ends the first; a double click on Next line
+  // answers one stop
+  async debugnest() {
+    const s = await site(), page = await ready(s.url);
+    try {
+      await type(page, "echo 'echo inner-$((2 * 3))' > inner.sh\r");
+      await setCode(page, "#!/bin/bash\necho one\ndebug inner.sh\necho two\necho three\n");
+      await click(page, "debug");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 2`, 30000);
+      const sess = await page.run(`T.dbg().count`);
+      for (const line of [3, 4]) { await click(page, "dbg-next"); await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === ${line}`, 30000); }
+      await shows(page, "inner-6");
+      assert((await page.run("T.dbg().count")) === sess + 2, "the inner session's stops were shown");
+      const n = await page.run("T.dbg().count");
+      await page.run(`document.getElementById("dbg-next").click(); document.getElementById("dbg-next").click()`);
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().count === ${n + 1}`, 15000);
+      assert((await page.run("T.dbg().line")) === 5, "a double click skipped a stop: at line " + await page.run("T.dbg().line"));
+      await click(page, "dbg-cont");
+      await dbgWait(page, `T.dbg().state === "ended"`, 30000);
+      assert((await page.run("T.dbg().exit")) === 0, "the end is not the outer script's");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // the channel removed or killed in the terminal: the next Debug works
+  async debugagain() {
+    const s = await site(), page = await ready(s.url);
+    const once = async () => {
+      await click(page, "debug");
+      await dbgWait(page, `T.dbg().state === "stopped"`, 30000);
+      await click(page, "dbg-cont");
+      await shows(page, "What is your name?"); await type(page, "Ann\r");
+      await dbgWait(page, `T.dbg().state === "ended"`, 30000);
+      await page.run("T.term.clear()");
+    };
+    try {
+      await type(page, "rm -rf /tmp/.dbg; echo gone-$((1 + 1))\r"); await shows(page, "gone-2");
+      await once();
+      await type(page, 'kill "$(cat /tmp/.dbg/chan.pid)"; echo killed-$((1 + 2))\r'); await shows(page, "killed-3");
+      await once();
+      await type(page, `echo "[$(ls -A /tmp/.dbg | tr '\\n' ' ')|$(ps -eo args | grep -c '[c]han.pid && exec')]"\r`);
+      await shows(page, "[chan.pid ev |1]");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // what comes from the script is text: markup in a value, U+202E in a value and in the command
+  async debugtext() {
+    const s = await site(), page = await ready(s.url);
+    try {
+      await setCode(page, "#!/bin/bash\nx='<img src=x onerror=1>'\ny=$'a\\u202eb'\necho \"c\u202ed\" > /dev/null\necho \"traps=[$(trap -p DEBUG | wc -c)]\"\n");
+      await click(page, "debug");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 2`, 30000);
+      for (const line of [3, 4]) { await click(page, "dbg-next"); await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === ${line}`, 15000); }
+      const cmd = await page.run(`document.getElementById("dbg-cmd").textContent`);
+      assert(!cmd.includes("\u202e") && cmd.includes("\ufffd"), "the command is shown with its U+202E: " + JSON.stringify(cmd));
+      const cells = JSON.parse(await page.run(`JSON.stringify([...document.querySelectorAll("#dbg-vars tbody tr")].map((r) => [...r.cells].map((c) => c.textContent)))`));
+      const named = (n) => cells.find((c) => c[0].replace(/, changed$/, "") === n), x = named("x"), y = named("y");
+      assert(x?.[1] === '"<img src=x onerror=1>"' && (await page.run(`document.querySelector("#dbg img") === null`)), "the markup is not shown as text: " + JSON.stringify(cells));
+      assert(y && !y[1].includes("\u202e") && y[1].includes("\ufffd"), "U+202E of a value is shown as it is: " + JSON.stringify(y));
+      assert(!(await page.run("JSON.stringify(T.dbg())")).includes("\u202e"), "T.dbg() gives U+202E");
+      await click(page, "dbg-cont");      // no breakpoint: the trap goes, the script runs free
+      await dbgWait(page, `T.dbg().state === "ended"`, 30000);
+      await shows(page, "traps=[0]");
+      clean(page);
+    } finally { await page.close(); s.close(); }
+  },
+  // look B's band with the Debug key at every width between the phone's layout and a wide screen: nothing overflows or
+  // covers another part, for each of the key's names; the panel and the step keys fit where they show
+  async debugband() {
+    const s = await site(), page = await ready(s.url, { width: 1440, height: 900 });
+    const fits = `(() => { const b = document.querySelector("header").getBoundingClientRect(), out = [];
+      const parts = [".mark", "#distros", "#state", ".go"].map((q) => [q, document.querySelector(q).getBoundingClientRect()]).filter(([, r]) => r.width);
+      for (const [q, r] of parts) if (r.left < b.left - 0.5 || r.right > b.right + 0.5 || r.bottom > b.bottom + 0.5) out.push(q + " outside the band");
+      for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) { const [p, a] = parts[i], [q, c] = parts[j];
+        if (a.left < c.right - 0.5 && c.left < a.right - 0.5 && a.top < c.bottom - 0.5 && c.top < a.bottom - 0.5) out.push(p + " covers " + q); }
+      for (const id of ["run", "debug", "stop", "settings-btn", "help-btn"]) { const r = document.getElementById(id).getBoundingClientRect(); if (r.right > b.right + 0.5) out.push(id + " cut"); }
+      const t = document.querySelector(".tabbar").getBoundingClientRect(), st = document.getElementById("dbg-steps").getBoundingClientRect();
+      if (st.width && (st.right > t.right + 0.5 || st.left < t.left - 0.5)) out.push("the step keys leave the tab row");
+      for (const b of document.querySelectorAll("#dbg-steps button")) if (b.offsetParent && b.scrollWidth > b.clientWidth + 1) out.push(b.id + " is cut");
+      const f = document.getElementById("files").getBoundingClientRect();
+      for (const id of ["new-file", "new-dir"]) if (document.getElementById(id).getBoundingClientRect().right > f.right + 0.5) out.push(id + " is cut");
+      const tb = document.getElementById("tabs"); if (tb.scrollWidth > tb.clientWidth + 1) out.push("the tabs are squeezed");
+      if (document.documentElement.scrollWidth > innerWidth) out.push("the page is wider than the window");
+      return out.join(", "); })()`;
+    try {
+      for (const w of [821, 900, 1000, 1100, 1280, 1440]) {
+        await page.size(w, 900);
+        await page.wait(`document.documentElement.clientWidth === ${w}`);
+        for (const [label, dbg] of [["Debug", ""], ["Stop debugging", "on"], ["Close debugger", "ended"]]) {
+          await page.run(`(() => { document.getElementById("debug").firstChild.textContent = ${JSON.stringify(label)}; document.body.dataset.dbg = ${JSON.stringify(dbg)};
+            document.getElementById("dbg").hidden = document.getElementById("dbg-steps").hidden = ${JSON.stringify(!dbg)}; })()`);
+          const bad = await page.run(fits);
+          assert(!bad, `at ${w} px with "${label}": ${bad}`);
+          assert((await page.run(statusLines)) === 2, `at ${w} px with "${label}" a long status does not take two lines`);
+          if (dbg === "on") await page.shot(shots + `debug-band-${w}.png`);
+        }
+      }
+    } finally { await page.close(); s.close(); }
+  },
 };
+const dbgView = (page) => page.run("JSON.stringify(T.dbg())").then(JSON.parse);
+// a wait on the debugger that says, when it times out, where the session was
+const dbgWait = (page, cond, ms) => page.wait(cond, ms).catch(async (e) => {
+  throw new Error(`${e.message}\nT.dbg(): ${await page.run("JSON.stringify(T.dbg())")}\nstatus: ${await state(page)}\nterminal: ${(await page.run("T.screen()")).slice(-600)}`);
+});
 
 const want = process.argv.slice(2).filter((a) => a !== "all");
 let failed = 0;

@@ -32,7 +32,6 @@ declare -A __dbg_t=(
   # the first stop: $_ is the one saved at the top of this file, not what this file's last command left
   [i]='{ __dbg_q=$?;\builtin eval "$__dbg_x";"${__dbg_k[@]}" "$__dbg_u";} 2>/dev/null'
 )
-declare -p >| "$__dbg_s/base" 2>/dev/null
 # $1 line, $2 command, $3 $? before it, $4 depth (functions and sourced files: ${#BASH_SOURCE[@]}), then the stopped scope's "$@"
 __dbg() {
   # after `builtin`, bash 5.2 splits local's words like any command's: every value is quoted
@@ -83,4 +82,6 @@ __dbg() {
 }
 __dbg_m=s
 set -o functrace
+# the state before the first line, with functrace on: the hook's own option is not a change of the script's SHELLOPTS
+declare -p >| "$__dbg_s/base" 2>/dev/null
 trap "${__dbg_t[i]}" DEBUG

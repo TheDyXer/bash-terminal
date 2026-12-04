@@ -26,8 +26,10 @@
     <button aria-pressed="true" disabled><i></i>Debian <small>apt</small></button>
   </div>
   <p class="state" id="state" role="status" aria-live="polite" data-kind="wait">Linux is starting…</p>
+  <span class="dbg-bar" id="dbg-bar" hidden></span>
   <div class="go">
     <button class="btn run" id="run" aria-keyshortcuts="F9" title="Save the files into the Linux and run the open script in the terminal">Run<kbd aria-hidden="true">F9</kbd></button>
+    <button class="btn ghost" id="debug" aria-keyshortcuts="F8" title="Save the files into the Linux and debug the open script: it stops before each command">Debug<kbd aria-hidden="true">F8</kbd></button>
     <button class="btn ghost" id="stop" title="End the program in the terminal (the same as Ctrl+C there)">Stop</button>
     <button class="btn ghost" id="settings-btn">Settings</button>
     <button class="btn ghost" id="help-btn">Help</button>
@@ -57,9 +59,18 @@
         <select class="text" id="examples" aria-label="Load an example" title="Load an example"><option value="">Examples…</option></select>
         <input type="file" id="open-in" accept=".sh,.bash,.txt,text/*" multiple hidden>
       </div>
+      <div class="steps" id="dbg-steps" role="toolbar" aria-label="Debugger steps" hidden>
+        <button class="text" id="dbg-back" title="The stop before this one, as it was">Back</button>
+        <button class="text" id="dbg-fwd" title="The stop after this one, up to now">Forward</button>
+        <button class="text" id="dbg-into" title="Run the next command; into a function it calls">Step into</button>
+        <button class="text" id="dbg-next" aria-keyshortcuts="F7" title="Run to the next line of this function or script">Next line<kbd aria-hidden="true">F7</kbd></button>
+        <button class="text" id="dbg-out" title="Run to the end of this function">Step out</button>
+        <button class="key" id="dbg-cont" aria-keyshortcuts="F8" title="Run to the next breakpoint, or to the end">Continue<kbd aria-hidden="true">F8</kbd></button>
+      </div>
     </div>
     <div class="ed" id="ed">
       <div class="ed-in">
+        <div id="pc" aria-hidden="true" hidden></div>
         <div class="gut" id="gut"><div id="lines"></div></div>
         <div class="txt">
           <pre class="hl" id="hl" aria-hidden="true"></pre>
@@ -74,6 +85,7 @@
     <div id="term"></div>
   </section>
   </div>
+  <aside id="dbg" class="card inspect" aria-label="Debugger" hidden></aside>
 </main>
 <dialog id="help" aria-labelledby="help-title">
   <h2 id="help-title" tabindex="-1" autofocus>How to use it</h2>

@@ -5,6 +5,7 @@
   color-scheme: light;
   --ink: #1C2030; --muted: #677085; --paper: #FFFFFF; --rule: #E2E5EB; --red: #D92D20; --yellow: #F5B700;
   --on-red: #8E1526; --term-ink: #EDEAF0; --ok: #3FB950;
+  --pc: #FFF6D1; --bp: var(--red);      /* the debugger: the line that runs next (the text on it stays at 4.5:1), a breakpoint's dot */
   --c-str: #1F7A4D; --c-var: #9A5B00; --c-num: #A12A8B; --c-kw: var(--band); --link: var(--band);      /* the code's colours; comments are --muted */
   --ui: "Instrument Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --disp: "Bricolage Grotesque", "Instrument Sans", system-ui, sans-serif;
@@ -28,7 +29,7 @@
   --ink: #E8E1CC; --muted: #86A3A1; --paper: #10323A; --rule: #2B5A66; --wash: #0B2228; --soft: #1D4650;
   --edge: #5B93A1;      /* the border of a control: 3:1 and up on --paper, --wash and --band (--rule is not) */
   --band: #133740; /* the mockup's #163F48, darker: its dim text there was 4.22:1 */ --accent: #F2B33D; --on-accent: #201400; --term: #10323A; --term-ink: #E8E1CC; --term-accent: #F2B33D;
-  --red: #FF7A6B; --on-red: #FF9C90; --wash-red: #3A2F33; --ok: #7FD1A0;
+  --red: #FF7A6B; --on-red: #FF9C90; --wash-red: #3A2F33; --ok: #7FD1A0; --yellow: #F2B33D; --pc: color-mix(in oklab, #F2B33D 5%, #10323A);      /* more yellow takes its comments under 4.5:1 */
   --c-str: #F0C987; --c-var: #7FD1A0; --c-num: #D7B4F3; --c-kw: #7FC8D8; --link: #7FC8D8;
   --ui: "Spline Sans Mono", ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; --disp: "Martian Mono", var(--ui);
   --mono: "Spline Sans Mono", ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; --mono-bold: 600;

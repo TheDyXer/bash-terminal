@@ -6,6 +6,7 @@ import { kept, compare, isText, fromV1, intoFromV1, okPath, MAX_FILE } from "./p
 import { openStore } from "./store.js";
 import { createTree, whyNot, shown, SLASH_RULE } from "./tree.js";
 import { XTERM, XTERM_FIT } from "./build.js";
+import { createDebug } from "./debug-page.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -47,6 +48,8 @@ const text = () => (typeof files.get(st.cur) === "string" ? files.get(st.cur) : 
 const tree = createTree($("files"), { open: openPath, create: newItem, rename: renamePath, remove: removePath, fold, say: refuse });
 const under = (p, root) => p === root || p.startsWith(root + "/");      // the path is root or inside it
 const moved = (p, from, to) => (under(p, from) ? to + p.slice(from.length) : p);
+// the debugger (debug-page.js): what it needs of the page
+const debug = createDebug({ pty: () => pty, run, say, open: openPath, current: () => st.cur, text: (p) => files.get(p), state: () => st, save: saveState });
 
 function saveState() { if (!keeps) return; try { localStorage.setItem(STATE, JSON.stringify(st)); } catch { /* storage full or off: the tabs stay as they are */ } }
 // the line is cut to the band's width: the whole text is its title too
@@ -126,7 +129,7 @@ async function loadProject() {
   const open = Array.isArray(saved?.open) ? [...new Set(saved.open)].filter((p) => typeof files.get(p) === "string") : [];
   if (!open.length) { const first = [...files.keys()].find((p) => typeof files.get(p) === "string"); if (first) open.push(first); }
   const closed = Array.isArray(saved?.closed) ? saved.closed.filter((p) => typeof p === "string") : [];
-  st = { open, cur: open.includes(saved?.cur) ? saved.cur : open[0] || "", bottom: +saved?.bottom || 0, closed };
+  st = { open, cur: open.includes(saved?.cur) ? saved.cur : open[0] || "", bottom: +saved?.bottom || 0, closed, bps: saved?.bps };      // bps: debug-page.js checks it
   if (store.lasting) saveState();      // a reload opens the same tabs even when no tab was touched
   listing = [...files].map(([path, t]) => ({ path, dir: t === null }));      // until the Linux is up, the tree is the browser's copy
 }
@@ -398,6 +401,7 @@ async function move(from, to) {
   grey = new Map([...grey].map(([p, w]) => [moved(p, from, to), w]));
   st.open = st.open.map((p) => moved(p, from, to)); st.cur = moved(st.cur, from, to); st.closed = st.closed.map((p) => moved(p, from, to));
   lastScript = moved(lastScript, from, to);
+  debug.follow(from, to);
   marks = new Map(); problem = "";
   saveState(); renderTabs(); draw(); settle(); check();
 }
@@ -413,6 +417,7 @@ async function removePath(p) {
     for (const set of [known, odd, dirty, made]) for (const q of [...set.keys()]) if (under(q, p)) set.delete(q);
     for (const q of st.open.filter((q) => under(q, p))) closeTab(q);
     st.closed = st.closed.filter((q) => !under(q, p));
+    debug.follow(p, null);
     listing = listing.filter((e) => !under(e.path, p));
     grey = new Map([...grey].filter(([q]) => !under(q, p)));
     if (note === treeNote) say("");
@@ -506,7 +511,7 @@ function highlight(text) {
 }
 function loadEditor() {
   const ta = $("src");
-  ta.value = text(); ta.readOnly = !st.cur;      // no tab open: nothing to type into
+  ta.value = text(); ta.readOnly = !st.cur || debug.on();      // no tab open, or a debug session: nothing to type into
   lines = countLines(ta.value);
   if (isScript(st.cur)) lastScript = st.cur;
   paint();
@@ -556,6 +561,7 @@ function typeText(t) {
 }
 let tabOut = false;      // Esc, then Tab: leave the editor with the keyboard
 $("src").addEventListener("keydown", (e) => {
+  if (e.target.readOnly) return;
   const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
   if (e.key === "Tab" && plain && !tabOut) { e.preventDefault(); typeText("  "); }
   else if (e.key === "Enter" && plain) {      // a new line starts where this one does
@@ -572,7 +578,7 @@ function target() {
   const isFile = (p) => typeof files.get(p) === "string";
   return isFile(lastScript) ? lastScript : [...files.keys()].find((p) => isFile(p) && isScript(p)) || "";
 }
-async function run() {
+async function run(dbg = false) {
   if (!shell || !pty) return setState("The Linux is not up: wait for the green dot, or reload the page if it ended", "wait");
   const name = target();
   if (!name) return setState("No script to run: give a file a name that ends in .sh", "err");
@@ -580,15 +586,15 @@ async function run() {
     await flush();
     const stuck = dirty.has(name) ? name : [...dirty][0];      // Run never runs an older text than the tab's
     if (stuck) return say(`Could not write ${stuck} into the Linux: not run`, "err");
-    if ((await shell.run(name)).busy) { busy = true; return setState("The terminal is busy. End its program (Stop or Ctrl+C), then press Run again", "err"); }
+    if ((await (dbg ? shell.debug(name) : shell.run(name))).busy) { busy = true; return setState("The terminal is busy. End its program (Stop or Ctrl+C), then press Run again", "err"); }
     settle();
     term.focus();      // what the script asks for is typed there
-    count("Run");
+    count(dbg ? "Debug" : "Run");
   } catch (e) { fail(e); }
 }
-$("run").addEventListener("click", run);
+$("run").addEventListener("click", () => run());
 $("stop").addEventListener("click", () => { pty?.write("\x03"); term?.focus(); if (busy) settle(); });
-document.addEventListener("keydown", (e) => { if (e.key === "F9" && !e.repeat) { e.preventDefault(); run(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "F9" && !e.repeat) { e.preventDefault(); run(); } });      // F7 and F8: debug-page.js
 
 // ---------- the terminal: xterm.js on a login shell of the Linux ----------
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -630,8 +636,8 @@ async function startTerminal() {
   term.loadAddon(fit);
   term.open($("term"));
   fit.fit();
-  // F9 belongs to the page. Ctrl+V pastes, and Ctrl+C copies when something is selected, as on Windows; else they are the terminal's.
-  term.attachCustomKeyEventHandler((e) => !(e.key === "F9" || (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "v" || (e.key === "c" && term.hasSelection())))));
+  // F7, F8 and F9 belong to the page (Next line, Debug or Continue, Run). Ctrl+V pastes, and Ctrl+C copies when something is selected, as on Windows; else they are the terminal's.
+  term.attachCustomKeyEventHandler((e) => !(/^F[789]$/.test(e.key) || (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "v" || (e.key === "c" && term.hasSelection())))));
   await openShell();
   term.onData((d) => { pty?.write(d); if (busy) settle(); });      // the visitor is dealing with the program: the message has done its job
   term.onResize(({ cols, rows }) => pty?.resize(cols, rows));
@@ -672,6 +678,7 @@ async function boot() {
     const [distro, engine] = said.stdout.split("\n").map((l) => l.trim());
     if (/^[a-z]+$/.test(distro)) document.documentElement.dataset.distro = distro;      // the page wears its colours (theme.css)
     shell = new Shell(vm);
+    debug.start(vm);      // its files and channel while the project goes in: a `debug` typed at the first prompt finds them
     await loaded;
     // the Linux gets the project, then the terminal opens in it, then the first look
     await serial(async () => {
@@ -771,5 +778,6 @@ window.T = {
   screen, get term() { return term; }, get ready() { return !!pty; }, get looks() { return looks; }, get look() { return document.documentElement.dataset.look; }, get cell() { return [charW, LINE]; }, startup,
   tree: () => [...$("files").querySelectorAll("[data-path]")].map((el) => ({ path: el.dataset.path, dir: el.classList.contains("dir"), grey: el.dataset.grey || "" })),
   hold(on) { holding = on; if (!on) flush(); },
+  dbg: () => debug.view(),
 };
 boot();

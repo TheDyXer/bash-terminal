@@ -9,8 +9,10 @@ import { toProject } from "./steps.js";
 
 export const DBG = "/tmp/.dbg", HOOK_PATH = "/usr/local/lib/bash-debug/hook.sh", CMD_PATH = "/usr/local/bin/debug";
 /** The channel: events of every session come out of the pipe ev on stdout; a line "PID SESS REPLY" on stdin goes into
- *  that stop's reply pipe, and only when it is one (a pid nobody waits on makes no file and blocks nothing). */
-export const CHANNEL = 'D=/tmp/.dbg; mkdir -p -m 700 $D && rm -f $D/ev && mkfifo $D/ev && echo $$ > $D/chan.pid && exec 3<>$D/ev && { cat <&3 & } && while read -r pid s rest; do f="$D/s.$s/r.$pid"; [ -p "$f" ] && printf "%s\\n" "$rest" 1<>"$f"; done';
+ *  that stop's reply pipe, and only when it is one (a pid nobody waits on makes no file and blocks nothing).
+ *  Its cat ends with it (killed, hung up, or its stdin at an end), so its output ends and the page knows (on.lost).
+ *  Its first line is "ready": from then on `debug` finds the pipe and the channel's pid. */
+export const CHANNEL = 'D=/tmp/.dbg; mkdir -p -m 700 $D && rm -f $D/ev && mkfifo $D/ev && echo $$ > $D/chan.pid && exec 3<>$D/ev && { cat <&3 & } && trap \'kill $! 2>/dev/null\' EXIT && trap \'exit 1\' TERM HUP INT && echo ready && while read -r pid s rest; do f="$D/s.$s/r.$pid"; [ -p "$f" ] && printf "%s\\n" "$rest" 1<>"$f"; done';
 
 const NUM = /^[0-9]{1,9}$/;      // pids, lines, depths and statuses: digits, and few enough to stay an exact number
 const LINE_MAX = 1 << 16;        // an event is at most about 8 KB; a longer line is no event
@@ -113,39 +115,62 @@ rm -rf "/tmp/.dbg/s.$S"
 exit 0`;
 
 export class Debugger {
-  #vm; #files; #on; #installed = null; #in = null;
+  #vm; #files; #on; #installed = null; #in = null; #chan = null;
   #cwd = new Map();      // sess -> the directory it started in, to name the files of its stops
   #ended = new Set();    // sessions whose end the handlers have had
   #stopping = new Map(); // sess -> { killed, done, result }: a session Stop is ending
 
   /** vm: unkernel's handle. files: { hook, cmd }: the texts of src/debug-hook.sh and src/debug-cmd.sh.
-   *  on: { start({ sess, cwd, script, path, pgid }), stop(stop), end({ sess, status }) }
-   *  stop: { sess, pid, line, src, path, depth, sub, status, cmd }, path = toProject(src, that session's cwd) */
+   *  on: { start({ sess, cwd, script, path, pgid }), stop(stop), end({ sess, status }), lost() }
+   *  stop: { sess, pid, line, src, path, depth, sub, status, cmd }, path = toProject(src, that session's cwd)
+   *  lost: the channel's output ended (its process was killed, the Linux is ending): install() runs again from here */
   constructor(vm, files, on) { this.#vm = vm; this.#files = files; this.#on = on; }
 
   /** Writes the two files as root and starts the channel. A second call does nothing. */
   install() { return (this.#installed ??= this.#install().catch((e) => { this.#installed = null; throw e; })); }
 
+  /** As install, and installs again when the channel's pipe or process is gone (`rm -rf /tmp/.dbg`, a kill). */
+  async ensure() {
+    await this.install();
+    const r = await this.#vm.exec("sh", ["-c", `[ -p ${DBG}/ev ] && kill -0 "$(cat ${DBG}/chan.pid)"`]).catch(() => null);
+    if (r?.exitCode === 0) return;
+    this.#installed = null;
+    return this.install();
+  }
+
   async #install() {
+    // a channel before this one ends, and its cat with it (SIGHUP to its group); its end is not a loss
+    const old = this.#chan;
+    this.#chan = this.#in = null;
+    old?.close().catch(() => {});
     const root = async (cmd, input) => {
       const r = await this.#vm.exec("sh", ["-c", cmd, HOOK_PATH, CMD_PATH], { user: "root", input });
       if (r.exitCode !== 0) throw new Error((r.stderr || `sh ended with ${r.exitCode}`).trim());
     };
     await root('mkdir -p "${0%/*}" && cat > "$0"', this.#files.hook);
     await root('cat > "$1" && chmod 755 "$1"', this.#files.cmd);
-    const chan = await this.#vm.spawn("sh", ["-c", CHANNEL], { pty: false });
+    const chan = this.#chan = await this.#vm.spawn("sh", ["-c", CHANNEL], { pty: false });
     this.#in = chan.stdin.getWriter();
     chan.stderr.cancel().catch(() => {});
-    let buf = "", skip = false;
+    let buf = "", skip = false, up = false, said;
+    const ready = new Promise((ok, no) => (said = { ok, no }));
     chan.stdout.pipeTo(new WritableStream({ write: (bytes) => {
       buf += utf8.decode(bytes, { stream: true });
       for (let nl; (nl = buf.indexOf("\n")) >= 0; ) {
         const line = buf.slice(0, nl);
         buf = buf.slice(nl + 1);
-        if (skip) skip = false; else this.#event(line);
+        if (!up) { up = line === "ready"; if (up) said.ok(); } else if (skip) skip = false; else this.#event(line);
       }
       if (buf.length > LINE_MAX) { buf = ""; skip = true; }      // the rest of that line is dropped too
-    } })).catch(() => {});
+    } })).catch(() => {}).then(() => {
+      said.no(new Error("the debugger's channel did not start"));
+      // only a channel that worked is a loss: one that never started is install()'s error, not a reason to try again
+      if (this.#chan !== chan || !up) return;
+      this.#chan = this.#in = this.#installed = null;
+      const fn = this.#on?.lost;
+      if (fn) queueMicrotask(fn);
+    });
+    await ready;
   }
 
   #event(line) {

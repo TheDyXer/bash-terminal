@@ -49,7 +49,7 @@ test("Stop reports one end: an end event that comes after Stop stopped waiting f
       if (cmd === "bash" && args[2] === "kill") { out.enqueue(enc.encode("end\t4242\t143\n")); await sleep(50); }
       return { exitCode: 0, stdout: "", stderr: "" };
     },
-    spawn: async () => ({ stdin: new WritableStream(), stdout: new ReadableStream({ start: (c) => { out = c; } }), stderr: new ReadableStream() }),
+    spawn: async () => ({ stdin: new WritableStream(), stdout: new ReadableStream({ start: (c) => { out = c; c.enqueue(enc.encode("ready\n")); } }), stderr: new ReadableStream() }),
   };
   const got = [];
   const dbg = new Debugger(vm, { hook: "", cmd: "" }, { end: (e) => got.push(e) });
@@ -69,7 +69,7 @@ test("Stop still ends the session's processes when letting them go on after Ctrl
       if (cmd === "bash" && args[2] === "cont") throw new Error("the Linux is failing");
       return { exitCode: 0, stdout: "", stderr: "" };
     },
-    spawn: async () => ({ stdin: new WritableStream(), stdout: new ReadableStream(), stderr: new ReadableStream() }),
+    spawn: async () => ({ stdin: new WritableStream(), stdout: new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode("ready\n")) }), stderr: new ReadableStream() }),
   };
   const dbg = new Debugger(vm, { hook: "", cmd: "" }, {});
   await dbg.install();
@@ -81,7 +81,7 @@ after(() => { setTimeout(() => process.exit(0), 200).unref(); });      // the ke
 
 for (const image of images()) describe(image.name, () => {
   let vm, shell, dbg, pty, seen = "", n = 0;
-  let policy = () => "s", stops = [], starts = [], ends = [];
+  let policy = () => "s", stops = [], starts = [], ends = [], losts = 0;
   const until = async (what, ms = 60000) => {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(25)) if (what()) return;
     throw new Error("timed out; the terminal showed:\n" + clean(seen).slice(-1500));
@@ -114,6 +114,7 @@ for (const image of images()) describe(image.name, () => {
       start: (e) => starts.push(e),
       stop: (s) => { stops.push(s); const r = policy(s); if (r !== null) dbg.resume(s, r); },
       end: (e) => ends.push(e),
+      lost: () => { losts++; dbg.install().catch(() => {}); },
     });
     await dbg.install();
     await shell.restore(FIXTURES);
@@ -606,5 +607,23 @@ for (const image of images()) describe(image.name, () => {
     assert.equal(await sh(`cat /proc/${fake}/comm`), "debug\n");
     assert.deepEqual(ends.filter((e) => e.sess === fake).map((e) => e.status), [null]);
     await sh(`kill ${fake}; rm -rf /tmp/fake`);
+  });
+
+  test("the channel removed or killed: it is installed again, and one channel runs", async () => {
+    const one = async (what) => {
+      assert.equal(seq((await session("debug t.sh x", () => "x")).stops), "t.sh:2", what);
+      assert.equal(await sh("ls -A /tmp/.dbg | tr '\\n' ' '; ps -eo args | grep -c '[c]han.pid && exec'; ps -eo args | grep -cx cat"), "chan.pid ev 1\n1\n", what);
+    };
+    await sh("rm -rf /tmp/.dbg");
+    await dbg.ensure();
+    await one("removed");
+    // killed: its cat ends with it, its output ends, and the page hears of it at once
+    const l0 = losts;
+    await sh('kill "$(cat /tmp/.dbg/chan.pid)"');
+    await until(() => losts > l0, 10000);
+    await dbg.install();
+    await one("killed");
+    await dbg.ensure();
+    await one("ensure on a channel that runs changes nothing");
   });
 });
