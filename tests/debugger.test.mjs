@@ -60,6 +60,23 @@ test("Stop reports one end: an end event that comes after Stop stopped waiting f
   assert.deepEqual(got, [{ sess: 4242, status: null }]);
 });
 
+test("Stop still ends the session's processes when letting them go on after Ctrl+C fails", async () => {
+  const phases = [];
+  const vm = {
+    exec: async (cmd, args) => {
+      if (cmd === "bash") phases.push(args[2]);
+      if (cmd === "bash" && args[2] === "scan") return { exitCode: 0, stdout: "fg\n4242:100\n4243:101\n", stderr: "" };
+      if (cmd === "bash" && args[2] === "cont") throw new Error("the Linux is failing");
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+    spawn: async () => ({ stdin: new WritableStream(), stdout: new ReadableStream(), stderr: new ReadableStream() }),
+  };
+  const dbg = new Debugger(vm, { hook: "", cmd: "" }, {});
+  await dbg.install();
+  await assert.rejects(dbg.stop({ pid: 7, write: async () => {} }, 4242), /failing/);
+  assert.deepEqual(phases, ["scan", "cont", "kill"]);
+});
+
 after(() => { setTimeout(() => process.exit(0), 200).unref(); });      // the kernel's worker threads keep Node alive otherwise
 
 for (const image of images()) describe(image.name, () => {
@@ -143,6 +160,15 @@ for (const image of images()) describe(image.name, () => {
     // a script's own IFS does not change how the reply is split: the breakpoint after IFS=$'\n' still counts
     assert.equal(seq((await session("debug ifs.sh", () => "s 7")).stops), "ifs.sh:3 ifs.sh:4 ifs.sh:5 ifs.sh:6 ifs.sh:7 ifs.sh:8");
     assert.equal(seq((await session("debug ifs.sh", () => "c 5 7")).stops), "ifs.sh:3 ifs.sh:5 ifs.sh:7");
+  });
+
+  test("Next line: a breakpoint inside the function it passes over, a later command of the same line with a breakpoint, the caller's command on the line a function was on", async () => {
+    const cmds = (stops) => stops.map((s) => `${s.line}:${s.cmd}`).join(" | ");
+    assert.match(seq((await session("debug t.sh x", () => "n 4")).stops), / t\.sh:13 t\.sh:4 t\.sh:5 t\.sh:14 /);
+    assert.equal(cmds((await session("debug sameline.sh", () => "n 3")).stops), "2:f | 3:echo a | 3:echo b | 4:echo end");
+    // Next line in f, which is all on line 2: back in the caller, `echo after` on that same line 2 is another place
+    assert.equal(cmds((await session("debug sameline.sh", (s) => (s.cmd === "f" ? "s" : "n"))).stops),
+      "2:f | 2:f | 2:echo in | 2:echo after | 3:echo a | 4:echo end");
   });
 
   test("a file sourced by a relative name after a cd is named by where it is", async () => {
@@ -491,6 +517,19 @@ for (const image of images()) describe(image.name, () => {
     assert.deepEqual(got.bash, { after: false, newLine: true, tty: "icanon echo " });
     assert.deepEqual(got["debug, Ctrl+C"], got.bash);
     assert.deepEqual(got["debug, Stop"], got.bash);
+  });
+
+  test("Ctrl+C to a script that catches it and exits 0: the typed line goes on, as after bash", async () => {
+    for (const how of ["bash", "debug"]) {
+      const n0 = starts.length, e0 = ends.length;
+      policy = () => "x"; seen = "";
+      await pty.write(`${how} trapexit0.sh; echo AFTER-$((6*7))\n`);
+      await until(() => clean(seen).includes("started") && (how === "bash" || starts.length > n0));
+      await pty.write("\x03");
+      await until(() => /\n[^\n]*⇒ $/.test(clean(seen)) && (how === "bash" || ends.length > e0));
+      assert.ok(clean(seen).includes("AFTER-42"), how);
+      if (how === "debug") assert.deepEqual(ends.slice(e0).map((e) => e.status), [0]);
+    }
   });
 
   test("Stop of a script that starts a program every few milliseconds leaves none, five times, job control on and off", async () => {
