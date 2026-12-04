@@ -44,8 +44,8 @@ node tools/serve.mjs     # http://127.0.0.1:8790/ with the relay on /wisp/
 
 `image/build.mjs` makes `out/ID.erofs` from unkernel's own image (Debian 13 plus `tree`; Alpine 3.24 plus bash, tree
 and curl) or from the distro's own base (Ubuntu 26.04 LTS's `ubuntu-base`, plus sudo, tree, curl and unkernel's
-files): the distro's package manager installs into the tree inside an unkernel guest, so nothing it downloads runs
-on the build machine. On Windows the guest's folders have no `O_NOFOLLOW`: the build relies on the building user
+files; Fedora 45's container base, plus sudo, tree, ps, less, which, ncurses and unkernel's files): the distro's
+package manager installs into the tree inside an unkernel guest, so nothing it downloads runs on the build machine. On Windows the guest's folders have no `O_NOFOLLOW`: the build relies on the building user
 being unable to make symbolic links (Windows' default), so do not build with Developer Mode on or as an administrator.
 Every download is pinned by its SHA-256 in `image/recipes.mjs`, but the packages are not: they
 come from the distro's archive on the build day, checked by its signing keys (which come with the pinned base), so a
@@ -72,6 +72,21 @@ grep ubuntu-base-26.04.1-base-arm64.tar.gz SHA256SUMS
 
 `gpgv` must say `using RSA key 843938DF228D22F7B3742BC0D94AA3F0EFE21092` and `Good signature`; the hash `grep` prints
 is the pin.
+
+**Fedora** (the container base): the release's `CHECKSUM` (a clear-signed file), signed by "Fedora (45)
+<fedora-45-primary@fedoraproject.org>", fingerprint `4F50A6114CD5C6976A7F1179655A4B02F577861E` (rsa4096, 2025-07-29;
+fedoraproject.org/security lists it), from Fedora's key file `https://fedoraproject.org/fedora.gpg`:
+
+```
+curl -fsSL https://fedoraproject.org/fedora.gpg | gpg --dearmor > fedora.gpg
+U=https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Container/aarch64/images
+curl -fsSLO $U/Fedora-Container-45-1.4-aarch64-CHECKSUM
+gpgv --keyring ./fedora.gpg Fedora-Container-45-1.4-aarch64-CHECKSUM
+grep Fedora-Container-Base-Generic-45-1.4.aarch64.oci.tar.xz Fedora-Container-45-1.4-aarch64-CHECKSUM
+```
+
+`fedora.gpg` holds several of Fedora's keys: `gpgv` must say `using RSA key 4F50A6114CD5C6976A7F1179655A4B02F577861E`
+and `Good signature`; the `SHA256 (...) =` hash `grep` prints is the pin.
 
 ## How Run works
 

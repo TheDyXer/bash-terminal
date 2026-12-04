@@ -52,6 +52,29 @@ export const RECIPES = {
     packages: "chroot $R dpkg-query -W",
     kw: true,
   },
+  // Fedora's own container base (its OCI archive's largest blob is the root's one layer), plus sudo, tree, ps, less,
+  // which and ncurses (clear and tput), and unkernel's files (kw: true). The base has no uid 1000 (useradd fails if
+  // one appears). Its /etc/bashrc sets PS1 only while it is bash's default (a nested bash), and the shrc line after
+  // it sets kw-prompt.sh's again: login and nested shells both show "~/project ⇒". dnf needs more than 256 MiB.
+  fedora: {
+    builder: "debian",
+    source: {
+      url: "https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Container/aarch64/images/Fedora-Container-Base-Generic-45-1.4.aarch64.oci.tar.xz",
+      sha256: "bc6c3b3e132e3ed5eff398112d16fcdca13dc8abd63550f8aad40e882b9617b6",
+      file: "Fedora-Container-Base-Generic-45-1.4.aarch64.oci.tar.xz",
+    },
+    unpack: `mkdir -p /tmp/oci; tar -xJf /dl/Fedora-Container-Base-Generic-45-1.4.aarch64.oci.tar.xz -C /tmp/oci
+      layer=$(ls -S /tmp/oci/blobs/sha256/* | sed -n 1p); tar -xpf "$layer" --xattrs --xattrs-include='*' -C $R; rm -rf /tmp/oci`,
+    install: `chroot $R getent passwd 1000 || echo "no uid 1000 in the base"
+      chroot $R dnf -y -q install --setopt=install_weak_deps=False sudo tree procps-ng less which ncurses 2>&1 | tail -3
+      chroot $R rpm -q sudo tree procps-ng less which ncurses
+      chroot $R dnf clean all >/dev/null
+      chroot $R useradd -m -u 1000 -U -G wheel,users -s /bin/bash user
+      echo '${SHRC}' >> $R/etc/bashrc`,
+    // keys (gpg-pubkey) are not packages, and no epoch: the list's check wants a version that starts with a digit
+    packages: "chroot $R rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\\n' | grep -v '^gpg-pubkey-' | sort",
+    kw: true,
+  },
   // unkernel's Alpine (its kw init, the user, and sudo as Alpine's doas-sudo-shim with doas for the user), plus bash,
   // tree and curl; the user's shell becomes bash, and bash loads unkernel's shrc as ash does
   alpine: {
