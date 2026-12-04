@@ -67,9 +67,10 @@ export function createInspect(root, on) {
       trs.push(row(name, cell(r.value, r.flags), r.changed ? "new" : ""));
       if (!Array.isArray(r.value)) continue;
       for (const [k, x] of r.value.slice(0, ROWS_MAX)) trs.push(row(head(`[${mask(k)}]`), cell(x), "el"));
-      if (r.value.length > ROWS_MAX) trs.push(row(head(""), `… ${r.value.length - ROWS_MAX} more`, "el"));
+      // a row without a name: plain cells (a header cell would be read out as an empty header)
+      if (r.value.length > ROWS_MAX) trs.push(row(el("td"), `… ${r.value.length - ROWS_MAX} more`, "el"));
     }
-    if (!trs.length && s) trs.push(row(head(""), "none of the script's own yet", "el"));
+    if (!trs.length && s) trs.push(row(el("td"), "none of the script's own yet", "el"));
     body.replaceChildren(...trs);
     $("dbg-args").replaceChildren(...v.args.map((a, i) => el("span", `$${i + 1} ${cell(a)}`)));
     if (s && !v.args.length) $("dbg-args").textContent = "none";

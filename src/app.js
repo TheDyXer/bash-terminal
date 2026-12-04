@@ -593,6 +593,7 @@ async function run(dbg = false) {
     term.focus();      // what the script asks for is typed there
     count(dbg ? "Debug" : "Run");
     if (!dbg) debug.ran();
+    return true;
   } catch (e) { fail(e); }
 }
 $("run").addEventListener("click", () => run());

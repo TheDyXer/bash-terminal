@@ -257,6 +257,23 @@ for (const image of images()) describe(image.name, () => {
     assert.equal(i, plainX.length, "every line of Run's, in its order");
   });
 
+  test("a background block still held at a stop when the script ends runs on to its end, as under bash: the same lines, none of it left", async () => {
+    const lines = () => (clean(seen).match(/\b(?:m|bg)\d\b/g) || []).sort().join(" ");
+    const left = async () => (await sh("ps -eo args")).split("\n").filter((a) => a.includes("bgblock.sh"));
+    const settled = async (what) => {
+      for (const end = Date.now() + 15000; Date.now() < end; await sleep(100)) if (lines().includes("bg3") && !(await left()).length) return lines();
+      assert.fail(`${what}: the block did not run to its end; the terminal showed ${JSON.stringify(lines())}, still running: ${JSON.stringify(await left())}`);
+    };
+    await typed("bash bgblock.sh");
+    const plain = await settled("bash");
+    // as the page does it: the script's own stops get Next line; a stop of the block waits its turn, which does not
+    // come before the end (the page answers no stop of a session that is over)
+    let main = null;
+    const d = await session("debug bgblock.sh", (s) => ((main ??= s.pid) === s.pid ? "n" : null));
+    assert.ok(d.stops.some((s) => s.pid !== main), "the block never stopped");
+    assert.equal(await settled("debug, Next line"), plain);
+  });
+
   test("stdout, stderr and the exit status each the same as bash, in every mode; a script's functions and aliases named like the hook's builtins stay the script's", async (t) => {
     const run = async (cmd, input) => {
       const r = await Promise.race([vm.exec("bash", ["-c", cmd], { cwd: PROJECT, input }), sleep(20000).then(() => null)]);

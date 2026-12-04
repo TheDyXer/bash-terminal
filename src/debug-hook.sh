@@ -64,8 +64,10 @@ __dbg() {
   ((${#__dbg_o} <= 3000)) || __dbg_o='(path too long)'
   {
     builtin printf 'stop\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${__dbg_s##*.}" "$BASHPID" "$1" "$__dbg_o" "$4" "$BASH_SUBSHELL" "$3" "${__dbg_n:0:500}" 1<>/tmp/.dbg/ev
-    # a timeout of its own, long: the script's TMOUT must not end a stop
-    builtin read -r -t 999999 __dbg_r __dbg_v
+    # a timeout of its own (the script's TMOUT must not end a stop), and each second a look at the pipe: when the session
+    # is over, `debug` has removed its folder and no answer can come (a background job of the script still stopped):
+    # it runs on freely, as under Run. bash 5.2's read goes on after a trapped signal, so only the timeout ends it
+    until builtin read -r -t 1 __dbg_r __dbg_v || (($? <= 128)) || [[ ! -p $__dbg_p ]]; do builtin :; done
   } <> "$__dbg_p"
   # the page has read the dump while the stop was held: emptied, so that many subshells do not fill /tmp
   >| "$__dbg_s/v.$BASHPID" >| "$__dbg_s/l.$BASHPID"

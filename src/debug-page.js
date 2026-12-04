@@ -20,7 +20,7 @@ const LOCK_CLICK = "#new-btn, #open-btn, #examples, #add, #new-file, #new-dir, #
 // not `disabled`: a button keeps the keyboard's focus, and a screen reader hears "unavailable" ("true", never "")
 const disable = (el, yes) => (yes ? el.setAttribute("aria-disabled", "true") : el.removeAttribute("aria-disabled"));
 
-/** app: { pty(), run(debug) -> Promise (Run's flush, then the command typed), say(text, kind), open(path), current() -> path,
+/** app: { pty(), run(debug) -> Promise of true once the command is typed (after Run's flush), say(text, kind), open(path), current() -> path,
  *         text(path) -> string | undefined, state() -> bash.v2's object (bps is kept in it), save() }
  *  -> { start(vm), on() -> a session runs, view() -> what T.dbg() gives, follow(from, to | null), prune(), ran(), end() -> Promise } */
 export function createDebug(app) {
@@ -30,17 +30,23 @@ export function createDebug(app) {
   function setup() {
     return (setting ??= (async () => {
       const vm = await linux;
-      files ??= await Promise.all(["debug-hook.sh", "debug-cmd.sh"].map((f) => fetch(new URL(f, import.meta.url)).then((r) => { if (!r.ok) throw new Error(f + ": " + r.status); return r.text(); })));
+      // the set-up's own limit: a download that never ends is given up, and the next Debug fetches again. no-store: the
+      // browser's cache would make that fetch wait behind the one still hanging (the service worker keeps the files)
+      files ??= await Promise.all(["debug-hook.sh", "debug-cmd.sh"].map((f) => fetch(new URL(f, import.meta.url), { signal: AbortSignal.timeout(START_MS), cache: "no-store" })
+        .then((r) => { if (!r.ok) throw new Error(f + ": " + r.status); return r.text(); })));
       dbg ??= new Debugger(vm, { hook: files[0], cmd: files[1] }, { start: onStart, stop: onStop, end: onEnd, lost: channelLost });
       await dbg.ensure();
       installed = true; draw();
+      if ($("state").textContent === NO_START) app.say("");      // a Debug given up before: it is set up now after all
     })().finally(() => { setting = null; }));
   }
   setup().catch(() => {});      // at boot: said when Debug is pressed
-  // the channel ended (killed, or the Linux ends it at once): put back by itself once per Debug, then Debug tries again
+  // the channel ended (killed, or the Linux ends it at once): put back by itself once per Debug. After that the next
+  // Debug sets it up again; only a Debug that waits for it is told
   function channelLost() {
     if (!auto++) return void dbg.install().catch(() => {});      // said when Debug is pressed
-    app.say(NO_START, "err");
+    installed = false;
+    if (starting) app.say(NO_START, "err");
   }
   let s = null;             // the session in the panel (running, or ended and still looked at)
   let said = "";            // the status line this put up, taken down at the end if it still stands
@@ -113,6 +119,7 @@ export function createDebug(app) {
 
   function onStart(e) {
     if (on()) return;      // a debug inside the debugged script, a pipeline: its stops are sent on by decide
+    begun();
     s = { sess: e.sess, cwd: e.cwd, path: e.path, script: e.script, history: new History(), intent: { sess: e.sess, mode: "s", from: null, bps: all() },
       queue: [], prev: null, shown: null, reading: null, base: null, cur: null, at: null, over: false, status: null, pressed: false, stopping: false, all: s?.all || false };
     $("src").readOnly = true;
@@ -212,7 +219,7 @@ export function createDebug(app) {
     if (document.activeElement?.matches("#dbg-into, #dbg-next, #dbg-out, #dbg-cont")) $("dbg-back").focus();
   }
   function close() { s = null; draw(); }
-  let starting = false;
+  let starting = false, begun = () => {};      // begun: the session's start came
   async function debug() {
     if (on()) return stop();
     if (starting) return;      // one start at a time: a second click or F8 does nothing
@@ -221,14 +228,18 @@ export function createDebug(app) {
     app.say(STARTING);
     let timer;
     // "" once set up, else what the status line says. Too late: this Debug is dropped, a set-up that comes after types nothing
-    const why = await Promise.race([setup().then(() => "", (e) => `The debugger could not be set up in this Linux (${mask(e?.message || e)}): press Debug to try again`),
+    const why = await Promise.race([setup().then(() => "", (e) => (e?.name === "TimeoutError" ? NO_START : `The debugger could not be set up in this Linux (${mask(e?.message || e)}): press Debug to try again`)),
       new Promise((ok) => { timer = setTimeout(ok, START_MS, NO_START); })]);
     clearTimeout(timer);
     try {
       if (why) return app.say(why, "err");
       if ($("state").textContent === STARTING) app.say("");
-      await app.run(true);      // the ended session's look-back goes when the new one starts (onStart), not when refused
-    } finally { starting = false; }
+      const started = new Promise((ok) => (begun = ok));
+      // the ended session's look-back goes when the new one starts (onStart), not when refused. Typed, the start is
+      // still on its way: a press until then would find the terminal busy, so it does nothing
+      if (await app.run(true)) await Promise.race([started, new Promise((ok) => { timer = setTimeout(ok, START_MS); })]);
+      clearTimeout(timer);
+    } finally { starting = false; begun = () => {}; }
   }
   // after the end the key reads "Close debugger": it closes the panel and runs nothing (F8 starts a new Debug)
   $("debug").addEventListener("click", () => (s?.over ? close() : debug()));
@@ -316,7 +327,7 @@ export function createDebug(app) {
       if (!s) return { state: "off", installed };
       const v = viewed(), st = v.stop;
       return { state: v.state, path: st?.path ?? null, line: st?.line ?? 0, cmd: st ? mask(st.cmd) : "", sub: st?.sub ?? 0, status: st?.status ?? null, exit: s.status,
-        at: (v.i ?? 0) - s.history.dropped, count: s.history.length, dropped: s.history.dropped,
+        at: (v.i ?? 0) - s.history.dropped, count: s.history.length, dropped: s.history.dropped, queued: s.queue.length,
         rows: v.rows.map((r) => ({ name: mask(r.name), value: cell(r.value, r.flags), changed: r.changed, local: r.local })), args: v.args,
         where: where(v.stack, (f) => toProject(f, s.cwd) ?? f).join("\n") };
     },

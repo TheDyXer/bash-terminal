@@ -1029,6 +1029,8 @@ const SCENARIOS = {
       // the first stop: only what the script set (nothing yet), none of bash's own; the same when looked back at
       const first = await dbgView(page);
       assert(!first.rows.some((r) => ["BASH", "BASHOPTS", "SHELLOPTS", "BASH_VERSINFO"].includes(r.name)), "the first stop lists bash's own variables: " + first.rows.map((r) => r.name));
+      // a header cell only where a name is: the row that says there is none yet has plain cells
+      assert(await page.run(`document.getElementById("dbg-vars").textContent.includes("none of the script's own yet") && !document.querySelector("#dbg-vars th")`), "the row without a name has a header cell: " + await page.run(`document.getElementById("dbg-vars").innerHTML`));
       for (let i = 0; i < 3; i++) { const at = (await dbgView(page)).count; await click(page, "dbg-next"); await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().count === ${at + 1}`, 15000); }
       let d = await dbgView(page);      // 2 → 3 → 4 → 3
       const total = (v) => v.rows.find((r) => r.name === "total");
@@ -1276,6 +1278,23 @@ const SCENARIOS = {
       }
       await shows(page, "end-9");
       assert((await page.run("T.dbg().state")) === "ended" && /got-a[\s\S]*got-b/.test(await page.run("T.screen()")), "the pipeline did not run to its end under Step into");
+      // a fault while the page draws a step does not leave the stop waiting its turn unanswered. Each block of this
+      // pipeline waits for the other, so a stop left in the queue would hold the script for good
+      await setCode(page, '#!/bin/bash\n{ echo a; } | { read -r l; echo "got-$l"; }\necho "end-$((4 * 4))"\n');
+      await click(page, "debug");      // Close debugger
+      await click(page, "debug");
+      // both blocks stop at once, before their first command: one is shown, the other waits its turn
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 2 && T.dbg().queued === 1`, 30000);
+      await page.run(`(() => { const bar = document.getElementById("dbg-bar"); Object.defineProperty(bar, "textContent", { configurable: true, set() { delete bar.textContent; throw new Error("a drawing fault"); } }); })()`);
+      const c = await page.run("T.dbg().count");
+      await click(page, "dbg-into");
+      await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().count > ${c}`, 15000);
+      const fault = page.logs.findIndex((l) => l.includes("a drawing fault"));
+      assert(fault >= 0, "the drawing fault did not happen");
+      page.logs.splice(fault, 1);
+      await click(page, "dbg-cont");
+      await dbgWait(page, `T.dbg().state === "ended"`, 30000);
+      await shows(page, "got-a"); await shows(page, "end-16");
       clean(page);
     } finally { await page.close(); s.close(); }
   },
@@ -1304,6 +1323,13 @@ const SCENARIOS = {
       await click(page, "dbg-cont");
       await shows(page, "What is your name?"); await type(page, "Cy\r");
       await dbgWait(page, `T.dbg().state === "ended"`, 30000);
+      // killed once more with nothing pressed: not put back a second time, and nothing said until Debug is pressed;
+      // then Debug sets it up again
+      await click(page, "debug");      // Close debugger
+      await type(page, 'kill "$(cat /tmp/.dbg/chan.pid)"\r');
+      await page.wait(`!T.dbg().installed || document.getElementById("state").textContent === ${JSON.stringify(NO_START)}`, 15000);
+      assert((await state(page)) !== NO_START, "the status line says the debugger did not start, and nobody pressed Debug");
+      await once();
       clean(page);
     } finally { await page.close(); s.close(); }
   },
@@ -1311,7 +1337,7 @@ const SCENARIOS = {
   async debugtext() {
     const s = await site(), page = await ready(s.url);
     try {
-      await setCode(page, "#!/bin/bash\nx='<img src=x onerror=1>'\ny=$'a\\u202eb'\necho \"c\u202ed\" > /dev/null\necho \"traps=[$(trap -p DEBUG | wc -c)]\"\n");
+      await setCode(page, "#!/bin/bash\nx='<img src=x onerror=1>' z=({1..101})\ny=$'a\\u202eb'\necho \"c\u202ed\" > /dev/null\necho \"traps=[$(trap -p DEBUG | wc -c)]\"\n");
       await click(page, "debug");
       await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 2`, 30000);
       for (const line of [3, 4]) { await click(page, "dbg-next"); await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === ${line}`, 15000); }
@@ -1321,6 +1347,8 @@ const SCENARIOS = {
       const named = (n) => cells.find((c) => c[0].replace(/, changed$/, "") === n), x = named("x"), y = named("y");
       assert(x?.[1] === '"<img src=x onerror=1>"' && (await page.run(`document.querySelector("#dbg img") === null`)), "the markup is not shown as text: " + JSON.stringify(cells));
       assert(y && !y[1].includes("\u202e") && y[1].includes("\ufffd"), "U+202E of a value is shown as it is: " + JSON.stringify(y));
+      // the 101st element is counted in a row of its own, which has no name: plain cells, no header cell
+      assert(cells.some((c) => c[1] === "\u2026 1 more") && (await page.run(`[...document.querySelectorAll("#dbg-vars th")].every((th) => th.textContent.trim())`)), "a row without a name has a header cell: " + JSON.stringify(cells.filter((c) => !c[0].trim())));
       assert(!(await page.run("JSON.stringify(T.dbg())")).includes("\u202e"), "T.dbg() gives U+202E");
       await click(page, "dbg-cont");      // no breakpoint: the trap goes, the script runs free
       await dbgWait(page, `T.dbg().state === "ended"`, 30000);
@@ -1378,25 +1406,27 @@ const SCENARIOS = {
       }
     } finally { await page.close(); s.close(); }
   },
-  // one Debug at a time, given up after 10 s: while the debugger's file is held back Debug says it is starting, then
-  // that it did not start, and types nothing when the file comes; a double click types the command once. The keyboard
-  // stays on the step keys. After the end "Close debugger" only closes, a refused Debug or Run keeps the look-back, F8
-  // starts a new Debug, and the band's Stop ends it.
+  // one Debug at a time, given up after 10 s: while the debugger's file is not answered Debug says it is starting,
+  // then that it did not start. That request is never answered: the page gives it up, and once the file can be
+  // fetched a double click on Debug types the command once. The keyboard stays on the step keys. After the end "Close debugger" only closes, a refused
+  // Debug or Run keeps the look-back. A set-up that ends after "did not start" takes that text away and types nothing.
+  // F8 starts a new Debug, a click while it starts does nothing, the band's Stop ends it, and Run (F9) closes the
+  // ended session. Debug is never `disabled` (the keyboard would leave it).
   async debugstart() {
-    let release;
-    const held = new Promise((ok) => (release = ok));
-    const s = await site(true, (url) => (url.includes("debug-hook.sh") ? held : null)), page = await ready(s.url);
+    let serve = false;
+    const s = await site(true, (url) => (!serve && url.includes("debug-hook.sh") ? new Promise(() => {}) : null)), page = await ready(s.url);
     const typed = async () => (await page.run("T.screen()")).split("debug script.sh").length - 1;
     const focused = () => page.run("document.activeElement.id || document.activeElement.tagName");
     const says = (text, ms, what) => page.wait(`document.getElementById("state").textContent === ${JSON.stringify(text)}`, ms).catch(async () => { throw new Error(`${what}: ${await state(page)}`); });
     try {
+      await page.run(`(() => { const b = document.getElementById("debug"); window.madeDisabled = false;
+        new MutationObserver((rs) => { if (rs.some((r) => r.oldValue === null)) window.madeDisabled = true; }).observe(b, { attributeFilter: ["disabled"], attributeOldValue: true }); })()`);
       assert(!(await page.run("T.dbg().installed")), "the debugger was set up although its file was held back");
       await click(page, "debug");
       await says(STARTING, 5000, "the status line does not say the debugger is starting");
       await click(page, "debug"); await press(page, "F8", 119);      // while it starts: nothing more
       await says(NO_START, 30000, "the status line does not say the debugger did not start");
-      release();
-      await page.wait("T.dbg().installed", 30000);
+      serve = true;      // the request above stays unanswered: a Debug that waited for it would say "did not start" again
       await type(page, "echo idle-$((4 + 4))\r"); await shows(page, "idle-8");
       await page.run(`(() => { const b = document.getElementById("debug"); b.click(); b.click(); })()`);
       await dbgWait(page, `T.dbg().state === "stopped" && T.dbg().line === 4`, 30000);
@@ -1435,14 +1465,35 @@ const SCENARIOS = {
       assert((await page.run("T.dbg().state")) === "off", "Close debugger did not close the panel");
       await type(page, "echo closed-$((5 + 5))\r"); await shows(page, "closed-10");
       assert((await page.run("T.dbg().state")) === "off" && (await typed()) === 1, "Close debugger started a new run:\n" + await page.run("T.screen()"));
-      // F8 starts a new Debug; the band's Stop ends it as Stop debugging does
+      // a set-up that ends after the press was given up: "did not start" goes, and nothing is typed. The check of the
+      // channel reads its pid file, made a named pipe here: it waits until the terminal writes the pid into it
+      await type(page, "p=$(cat /tmp/.dbg/chan.pid) && rm /tmp/.dbg/chan.pid && mkfifo /tmp/.dbg/chan.pid && echo gated-$((1 + 1))\r"); await shows(page, "gated-2");
+      await click(page, "debug");
+      await says(NO_START, 30000, "the status line does not say the debugger did not start while its channel is checked");
+      await type(page, 'echo "$p" > /tmp/.dbg/chan.pid; rm /tmp/.dbg/chan.pid; echo "$p" > /tmp/.dbg/chan.pid; echo opened-$((2 + 2))\r'); await shows(page, "opened-4");
+      await page.wait(`document.getElementById("state").textContent !== ${JSON.stringify(NO_START)}`, 15000)
+        .catch(async () => { throw new Error("the status line still says the debugger did not start after it was set up: " + await state(page)); });
+      assert((await typed()) === 1, "a set-up that ended late typed the command:\n" + await page.run("T.screen()"));
+      // F8 starts a new Debug. A click while it starts (the command typed, the session not begun) does nothing, and
+      // says nothing of a busy terminal: the shell's own function `debug` holds the start back a moment
+      await type(page, 'debug() { sleep 3; command debug "$@"; }; echo slow-$((3 + 4))\r'); await shows(page, "slow-7");
+      await page.run(`(() => { const st = document.getElementById("state"); window.said = []; new MutationObserver(() => said.push(st.textContent)).observe(st, { childList: true, characterData: true, subtree: true }); })()`);
       await press(page, "F8", 119);
+      await page.wait(`T.screen().split("debug script.sh").length === 3`, 15000);
+      await click(page, "debug");
       await dbgWait(page, `T.dbg().state === "stopped"`, 30000);
+      assert(!(await page.run("said")).includes(BUSY) && (await typed()) === 2, "a click while the session started said: " + JSON.stringify(await page.run("said")) + "\n" + await page.run("T.screen()"));
+      // the band's Stop ends it as Stop debugging does
       await click(page, "stop");
       await dbgWait(page, `T.dbg().state === "ended"`, 15000);
       assert((await page.run(`document.getElementById("dbg-at").textContent`)) === "Stopped", "the band's Stop did not stop the session: " + await page.run(`document.getElementById("dbg-at").textContent`));
+      // Run (F9) closes the ended session (the Run key: the "debug" scenario)
+      await page.wait("T.screen().endsWith('⇒')", 10000);
+      await press(page, "F9", 120);
+      await dbgWait(page, `T.dbg().state === "off"`, 10000);
+      assert(!(await page.run("window.madeDisabled")), "Debug was made disabled: the keyboard would leave it");
       clean(page);
-    } finally { release(); await page.close(); s.close(); }
+    } finally { await page.close(); s.close(); }
   },
   // a set-up that failed: Debug stays a key that acts (not "unavailable"), the status line says why and that Debug can
   // be pressed again, and the next press sets up and starts
