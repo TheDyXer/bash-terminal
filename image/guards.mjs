@@ -34,5 +34,20 @@ export function stagedTar(id, dir, max = 4 * 1024 * MiB) {
   return dir + name;
 }
 
+// The image is public: no account keeps a password or its hash (shadow(5): "!", "*", "!*" and "!!" are no password;
+// a "!" before a hash only locks it), passwd has none in its second field, gshadow has no group password, and the
+// backups the account tools left (the state before their last edit) are gone. Shell text for the build guest, with
+// $R the image's tree. A bad line is named by its number and account name, never a field: "7:" for an account with
+// no name, "7:?" for a line without a colon (its one field could be a hash). An empty line holds nothing.
+// Each file is a plain file (gshadow may be missing): some awks skip a folder without failing.
+export const ACCOUNTS = `[ -f $R/etc/shadow ] && [ -f $R/etc/passwd ] && { [ -f $R/etc/gshadow ] || [ ! -e $R/etc/gshadow ]; } || { echo "shadow, passwd or gshadow is not a file"; exit 1; }
+      s=$(awk -F: 'NF && $2 !~ /^(!|[*]|![*]|!!)$/ { print NR ":" (NF > 1 ? $1 : "?") }' $R/etc/shadow)
+      p=$(awk -F: 'NF && $2 != "x" { print NR ":" (NF > 1 ? $1 : "?") }' $R/etc/passwd)
+      g=$(if [ -f $R/etc/gshadow ]; then awk -F: 'NF && $2 != "" && $2 !~ /^(!|[*]|![*]|!!)$/ { print NR ":" (NF > 1 ? $1 : "?") }' $R/etc/gshadow; fi)
+      rm -f $R/etc/passwd- $R/etc/shadow- $R/etc/group- $R/etc/gshadow- $R/etc/subuid- $R/etc/subgid-
+      b=$(find $R/etc -maxdepth 1 -name '*-')
+      [ -z "$s$p$g$b" ] || { echo "a password or a backup in the image: shadow [$s] passwd [$p] gshadow [$g] backups [$b]" | tr '\\n' ' '; exit 1; }
+      echo "no password in shadow, passwd or gshadow; no backups"`;
+
 /** the guest's text, fit for the build's terminal: no control characters but newline and tab */
 export const printable = (s) => s.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");

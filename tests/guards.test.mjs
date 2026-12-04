@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { local, packageList, printable, stagedTar } from "../image/guards.mjs";
+import { fileURLToPath } from "node:url";
+import { createKernel } from "unkernel";
+import { ACCOUNTS, local, packageList, printable, stagedTar } from "../image/guards.mjs";
 
 test("local: this PC, the LAN and anything that is not a dotted quad are refused; the internet is not", () => {
   for (const ip of ["0.0.0.0", "10.1.2.3", "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1",
@@ -69,6 +71,33 @@ test("stagedTar: ID.tar alone as a plain file, of at most the cap; a link, a har
     fails(stage((d) => { try { symlinkSync(join(top, "secret"), d + "x.tar"); } catch { symlinkSync(top, d + "x.tar", "junction"); } }), "x.tar is a link");
   } finally {
     rmSync(top, { recursive: true, force: true });
+  }
+});
+
+test("ACCOUNTS: an image with a password, a hash or an odd account file fails the build, and the log never shows a field", { timeout: 120000 }, async () => {
+  // the build guest's awk (mawk) is the one of unkernel's Debian: out/debian.erofs has it too
+  const vm = await createKernel({ distro: fileURLToPath(new URL("../out/debian.erofs", import.meta.url)), memoryMiB: 256 });
+  const HASH = "$6$salt$NOTSHOWN", good = "root:*:20000:0:99999:7:::\nuser:!:20000::::::\n";
+  const accounts = async (shadow, gshadow = "root:*::\n") => {
+    const r = await vm.exec("sh", ["-c", `rm -rf /tmp/t && mkdir -p /tmp/t/etc && cd /tmp/t/etc && printf %s "$1" > shadow && printf 'root:x:0:0::/root:/bin/sh\\n' > passwd
+      if [ "$2" = DIR ]; then mkdir gshadow; else printf %s "$2" > gshadow; fi
+      R=/tmp/t exec bash -eo pipefail -c "$3"`, "sh", shadow, gshadow, ACCOUNTS]);
+    assert.ok(!(r.stdout + r.stderr).includes("NOTSHOWN"), `a hash in the build's log: ${r.stdout}${r.stderr}`);
+    return r;
+  };
+  try {
+    const ok = await accounts(good);
+    assert.deepEqual([ok.exitCode, ok.stdout], [0, "no password in shadow, passwd or gshadow; no backups\n"], ok.stderr);
+    for (const [what, shadow, gshadow] of [["a hash", good.replace("root:*", `root:${HASH}`)], ["an account with no name", good + `:${HASH}:1::::::\n`],
+      ["a line without a colon", good + HASH + "\n"], ["a group password", good, `wheel:${HASH}::\n`], ["gshadow a folder", good, "DIR"]]) {
+      const r = await accounts(shadow, gshadow);
+      assert.equal(r.exitCode, 1, `${what}: exit ${r.exitCode}, ${r.stdout}${r.stderr}`);
+      assert.match(r.stdout, /^(a password or a backup in the image: |shadow, passwd or gshadow is not a file)/, what);
+    }
+  } finally {
+    vm.write("poweroff\n");
+    await Promise.race([vm.exited, new Promise((ok) => setTimeout(ok, 8000))]);
+    setTimeout(() => process.exit(0), 200).unref();      // the kernel's worker threads keep Node alive otherwise
   }
 });
 

@@ -103,6 +103,8 @@ for (const d of DISTROS.filter((d) => !process.env.DISTRO || d.id === process.en
       const back = seen.length;
       await pty.write("exit\n");
       await until(prompted(back), 20000).catch((e) => { throw new Error(`${d.id}: \`exit\` from the nested bash gave no prompt: ${e.message}`); });
+      // the home is the image's, not what the build's own sudo left there (before the visitor's first sudo)
+      await expect('[ -e "$HOME/.sudo_as_admin_successful" ] || echo ok', "ok\n", "the build left ~/.sudo_as_admin_successful in the image");
       // sudo as a visitor meets it: typed into the terminal's bash
       const mark = seen.length;
       await pty.write("sudo -n true; echo rc=$?\n");

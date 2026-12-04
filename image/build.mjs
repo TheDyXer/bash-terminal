@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { fetchPinned, sha256 } from "./download.mjs";
-import { local, packageList, printable, stagedTar } from "./guards.mjs";
+import { ACCOUNTS, local, packageList, printable, stagedTar } from "./guards.mjs";
 import { distroHeader, prefetchFor, readHeader } from "./header.mjs";
 import { BUILDERS, RECIPES } from "./recipes.mjs";
 import { DISTROS } from "../src/distros.js";
@@ -98,18 +98,10 @@ async function stage(id, d, image, dir) {
         printf '127.0.0.1\\tlocalhost\\n127.0.1.1\\tunkernel\\n::1\\tlocalhost ip6-localhost ip6-loopback\\n' > $R/etc/hosts`);
     }
     // the checks, each one a failed build if it fails; and what the image holds, for image/packages/ID.txt
-    // the image is public: no account keeps a password or its hash (shadow(5): "!", "*", "!*" and "!!" are no
-    // password; a "!" before a hash only locks it), passwd has none in its second field, gshadow has no group password,
-    // and the backups the account tools left (the state before their last edit) are gone
-    await sh(`s=$(awk -F: '$2 !~ /^(!|[*]|![*]|!!)$/ { print $1 }' $R/etc/shadow)
-      p=$(awk -F: '$2 != "x" { print $1 }' $R/etc/passwd)
-      g=$(if [ -e $R/etc/gshadow ]; then awk -F: '$2 != "" && $2 !~ /^(!|[*]|![*]|!!)$/ { print $1 }' $R/etc/gshadow; fi)
-      rm -f $R/etc/passwd- $R/etc/shadow- $R/etc/group- $R/etc/gshadow- $R/etc/subuid- $R/etc/subgid-
-      b=$(find $R/etc -maxdepth 1 -name '*-')
-      [ -z "$s$p$g$b" ] || { echo "a password or a backup in the image: shadow [$s] passwd [$p] gshadow [$g] backups [$b]" | tr '\\n' ' '; exit 1; }
-      echo "no password in shadow, passwd or gshadow; no backups"`);
+    await sh(ACCOUNTS);
     await sh(`echo ${image} > $R/usr/lib/kw-image
       chroot --userspec=1000:1000 $R sudo -n true; echo "sudo -n works for uid 1000"
+      rm -f $R/home/user/.sudo_as_admin_successful      # Debian's and Ubuntu's sudo notes that first use in the home
       chroot $R bash --version | sed -n 1p; chroot $R tree --version
       for c in setsid curl; do chroot $R sh -c "command -v $c"; done`);
     const packages = packageList(id, await sh(d.packages, { quiet: true }));      // its stdout: no file the host would read

@@ -109,8 +109,9 @@ export const RECIPES = {
       chroot $R pacman -Q sudo tree curl less which inetutils
       # no kernel came back with the upgrade (a renamed kernel package escapes the loop above); linux-api-headers is
       # the C library's headers, no kernel
-      k=$(chroot $R pacman -Qq | grep -E '^linux' | grep -vx linux-api-headers || true); [ -z "$k" ] || { echo "kernel packages in the image: $k"; exit 1; }
-      k=$(find $R/boot $R/usr/lib/modules -mindepth 1 2>/dev/null | sed -n 1,5p || true); [ -z "$k" ] || { echo "files under /boot or /usr/lib/modules: $k"; exit 1; }
+      # (a grep that finds nothing is no failure; a pacman -Qq or find that fails is)
+      k=$(chroot $R pacman -Qq | { grep -E '^linux' || true; } | { grep -vx linux-api-headers || true; }); [ -z "$k" ] || { echo "kernel packages in the image: $k"; exit 1; }
+      k=$(for d in $R/boot $R/usr/lib/modules; do [ ! -e $d ] || find $d -mindepth 1 || exit 1; done | sed -n 1,5p); [ -z "$k" ] || { echo "files under /boot or /usr/lib/modules: $k"; exit 1; }
       grep -E '^(DisableSandbox|NoExtract|CheckSpace)' $c
       rm -rf $R/usr/share/doc/* $R/usr/share/man/* $R/usr/share/info/* $R/usr/share/help/* $R/usr/share/gtk-doc/*
       find $R/usr/share/locale -mindepth 1 -maxdepth 1 ! -name locale.alias -exec rm -rf {} +
